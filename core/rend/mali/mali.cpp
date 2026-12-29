@@ -244,7 +244,14 @@ static const char* const kVs =
 	"	v_fog=in_pos.z*fog_density;\n"
 	"#endif\n"
 	"	highp float w=1.0/in_pos.z;\n"
-	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,depth.x+depth.y*w,w);\n"
+	"#ifdef LINZ\n"
+	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,depth.x*2.0+depth.y*w,w);\n"
+	"#else\n"
+	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,(2.0*sqrt(in_pos.z*depth.x)-1.0)*w,w);\n"
+	"#endif\n"
+	"#ifdef ZQ\n"
+	"	gl_Position.z=floor((gl_Position.z/w)*ZQ+0.5)/ZQ*w;\n"
+	"#endif\n"
 	"}\n";
 static const char* const kFs =
 	"precision mediump float;\n"
@@ -313,7 +320,10 @@ static const char* const kFsMod = "void main(){gl_FragColor=vec4(0.0,0.0,0.0,0.5
 
 static GLuint compile(GLuint type, const char* defs, const char* src)
 {
-	const char* s[2] = { defs, src };
+	std::string zq = defs;
+	if (type == GL_VERTEX_SHADER && getenv("PANDORY_LINZ")) zq += "#define LINZ\n";
+	if (type == GL_VERTEX_SHADER && getenv("PANDORY_ZQ")) zq += std::string("#define ZQ ") + getenv("PANDORY_ZQ") + ".0\n";
+	const char* s[2] = { zq.c_str(), src };
 	const GLuint o = glCreateShader(type);
 	GLint ok;
 	glShaderSource(o, 2, s, 0);
@@ -444,7 +454,7 @@ static void set_uniforms(const rend_context& r)
 	u.scale[1] = -2 / (480 * sy);
 	u.scale[2] = 1 - 2 * ((screen_width - dc2s * 640) / 2) / screen_width;
 	u.scale[3] = -1;
-	u.depth[0] = 2 / zmax;
+	u.depth[0] = 1 / zmax;       /* the vertex shader turns z / zmax into the depth with a square root: the scene lies in the first few percent of the range */
 	u.depth[1] = -1;
 	rgba((const u8*)&g.fog_col_vert, u.fog_vert);
 	rgba((const u8*)&g.fog_col_ram, u.fog_ram);
@@ -652,7 +662,8 @@ void mali_draw(Frame& f)
 		for (int i = 0; i < 3; i++) c[i] = v.col[i] / 255.0f;
 		if (r.global_param_op.head()->tsp.UseAlpha) c[3] = v.col[3] / 255.0f;
 		/* two steps of the depth buffer behind the plane, so that what lies in it is in front whatever the rounding */
-		z = std::max(0.f, std::min(1.f, v.z / 2 * uni.depth[0] - 1.2e-7f));
+		const float zz = v.z * uni.depth[0];
+		z = std::max(0.f, std::min(1.f, (getenv("PANDORY_LINZ") ? zz : sqrtf(zz)) - 1.2e-7f));
 	}
 	glDisable(GL_SCISSOR_TEST);
 	glDepthMask(GL_TRUE);
