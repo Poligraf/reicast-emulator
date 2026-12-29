@@ -20,7 +20,7 @@ LOG="${GAME_DIR}/reicast.log"
 if [ -e "${GAME_DIR}/nolog" ]; then LOG=/dev/null; fi
 echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null), cpu $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null) kHz, cores $(cat /sys/devices/system/cpu/online 2>/dev/null)" > "$LOG"
 echo "stack limit: $(ulimit -s), $(grep -E 'MemAvailable|MemFree' /proc/meminfo 2>/dev/null | head -1)" >> "$LOG"
-echo "bios: $(ls -l data/*.bin 2>&1 | awk '{print $5, $NF}' | tr '\n' ' ')" >> "$LOG"
+echo "bios: $(ls -l data/*.bin 2>/dev/null | awk '{print $5, $NF}' | tr '\n' ' ')" >> "$LOG"   # nothing: no BIOS files
 # Sound: the stock sound setup first, then the stock card. SDL's "default" can be busy and the game would be mute.
 [ -x /usr/bin/av_config_hp.sh ] && /usr/bin/av_config_hp.sh --set-playback internal >/dev/null 2>&1
 amixer cset name='Playback Path' 'HP' >/dev/null 2>&1

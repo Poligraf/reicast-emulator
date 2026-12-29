@@ -788,8 +788,19 @@ static void menu()
 
 bool pandory_exit_wanted() { return exit_wanted; }
 
+/* PANDORY_DUMP=<vblank>:<file>: the video memory, for comparing builds */
+#include "hw/pvr/pvr_mem.h"
+static void test_dump()
+{
+	static const char* s = getenv("PANDORY_DUMP");
+	static int n;
+	if (!s || ++n != atoi(s) || !strchr(s, ':')) return;
+	if (FILE* f = fopen(strchr(s, ':') + 1, "wb")) { fwrite(vram.data, 1, VRAM_SIZE, f); fclose(f); printf("dump: vblank %d\n", n); }
+}
+
 void pandory_poll()
 {
+	test_dump();
 	test_keys();
 	int k;
 	while ((k = read_keys(false)) >= 0) if (k == K_SELECT) menu();
