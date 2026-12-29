@@ -245,8 +245,11 @@ void pandory_window_create()
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 	SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-	const Uint32 full = getenv("PANDORY_WINDOW") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP;
-	window = SDL_CreateWindow("reicast", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 480, SDL_WINDOW_OPENGL | full);
+	/* PANDORY_WINDOW=1 or =1280x720: a window, for the tests on the PC */
+	const char* win = getenv("PANDORY_WINDOW");
+	int w = 640, h = 480;
+	if (win && sscanf(win, "%dx%d", &w, &h) != 2) { w = 640; h = 480; }
+	window = SDL_CreateWindow("reicast", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_OPENGL | (win ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
 	if (!window)
 	{
 		printf("window: %s\n", SDL_GetError());
@@ -271,6 +274,7 @@ bool gl_init(void*, void*)
 	SDL_GL_GetDrawableSize(window, &screen_width, &screen_height);
 	printf("GL: %s, %s, %s, %dx%d, swap interval %d\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION),
 		screen_width, screen_height, SDL_GL_GetSwapInterval());
+	printf("display: %dx%d, game 640x480, drawn at %dx%d (%.2fx)\n", screen_width, screen_height, screen_height * 4 / 3, screen_height, screen_height / 480.0);
 	return true;
 }
 /* PANDORY_SHOT=<folder>, PANDORY_SHOT_AT=<n,n,...>: pictures for the tests on the PC (glReadPixels fails on the device) */
@@ -438,6 +442,14 @@ void pandory_pad(u32 port)
 	rt[port] = on & RT ? 255 : 0;
 	joyx[port] = x < 0 ? -128 : x * 127;
 	joyy[port] = y < 0 ? -128 : y * 127;
+	/* PANDORY_TESTPAD=1: what the console's pad shows, at each change */
+	static const bool say = getenv("PANDORY_TESTPAD") != NULL;
+	static int was[2][3];
+	if (say && (was[port][0] != (int)on || was[port][1] != x || was[port][2] != y))
+	{
+		printf("pad %d: %05X %d %d\n", (int)port, on, x, y);
+		was[port][0] = on; was[port][1] = x; was[port][2] = y;
+	}
 }
 
 /* ---- menu pages: the main thread writes a page of text, the gl thread draws it ---- */
@@ -721,6 +733,7 @@ static void menu()
 	const PandoryOpt before = popt;
 	int at = 0;
 	keys_reset();
+	printf("menu: open\n");
 	for (;;)
 	{
 		Page p;
@@ -769,6 +782,7 @@ static void menu()
 	}
 	keys_reset();
 	spg_pause_over();
+	printf("menu: closed\n");
 	if (memcmp(&before, &popt, sizeof(popt)) && !game_name.empty()) opt_save(game_name);
 }
 
