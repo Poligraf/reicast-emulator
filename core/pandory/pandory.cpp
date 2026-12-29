@@ -1,6 +1,7 @@
 /* pandory.cpp: window, cabinet controls, menu, game list, crash note and profile of the Pandory DX port (pandory.h) */
 #include "pandory.h"
 #include "pandory_startkey.h"
+#include "pandory_flash.h"
 #include "cfg/cfg.h"
 #include "linux-dist/main.h"
 #include "oslib/audiobackend_pandory.h"
@@ -28,6 +29,8 @@ bool pandory_no_bios;
 static volatile bool exit_wanted;
 static SDL_Window* window;
 static SDL_GLContext context;
+static string disc_wrong;       /* why the last image could not be opened */
+static bool picked;             /* the game came from the list */
 static string game_name;        /* the picture file's name without folder and ending; names the settings file */
 
 u64 pandory_ns()
@@ -188,7 +191,7 @@ void pandory_start(int, char**)
 	crash_init();
 	signal(SIGINT, on_end);
 	signal(SIGTERM, on_end);
-	popt.volume = std::max(0, std::min(100, env_int("PANDORY_VOLUME", 10)));
+	popt.volume = std::max(0, std::min(100, env_int("PANDORY_VOLUME", 100)));
 	popt.shadows = popt.sort = 1;
 	popt.frameskip = PF_AUTO;
 	popt.ta_thread = env_int("PANDORY_TA_THREAD", 1);
@@ -225,7 +228,8 @@ void pandory_game_opened(const char* path)
 		popt.stick, popt.shadows, popt.sort, popt.frameskip);
 }
 
-/* ---- window: made on the main thread, handed to the gl thread once and never taken back ---- */
+/* ---- window: made on the main thread. Its GL context is made on the gl thread and never leaves it: on this device a
+ * context that was released once shows nothing any more ---- */
 extern int screen_width, screen_height;
 
 void pandory_window_create()
@@ -243,13 +247,11 @@ void pandory_window_create()
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 	const Uint32 full = getenv("PANDORY_WINDOW") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP;
 	window = SDL_CreateWindow("reicast", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 480, SDL_WINDOW_OPENGL | full);
-	if (window) context = SDL_GL_CreateContext(window);
-	if (!context)
+	if (!window)
 	{
 		printf("window: %s\n", SDL_GetError());
 		if (!getenv("PANDORY_NO_GL")) die("no GLES2 window");    /* tests under qemu run without a picture */
 	}
-	else SDL_GL_MakeCurrent(window, NULL);
 	SDL_ShowCursor(SDL_DISABLE);
 }
 
@@ -259,8 +261,12 @@ bool pandory_no_gl;
 bool gl_init(void*, void*)
 {
 	screen_width = 640; screen_height = 480;
-	if (!context) { pandory_no_gl = true; return true; }
-	if (SDL_GL_MakeCurrent(window, context)) { printf("gl thread: %s\n", SDL_GetError()); return false; }
+	if (window) context = SDL_GL_CreateContext(window);
+	if (!context)
+	{
+		if (window) printf("gl thread: %s\n", SDL_GetError());
+		return pandory_no_gl = getenv("PANDORY_NO_GL") != NULL;
+	}
 	SDL_GL_SetSwapInterval(1);
 	SDL_GL_GetDrawableSize(window, &screen_width, &screen_height);
 	printf("GL: %s, %s, %s, %dx%d, swap interval %d\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION),
@@ -317,11 +323,11 @@ static const struct { u16 sc; u8 player, b; } kKeys[] = {
 	{ SDL_SCANCODE_UP, 0, K_UP }, { SDL_SCANCODE_DOWN, 0, K_DOWN }, { SDL_SCANCODE_LEFT, 0, K_LEFT }, { SDL_SCANCODE_RIGHT, 0, K_RIGHT },
 	{ SDL_SCANCODE_A, 0, K_1 }, { SDL_SCANCODE_B, 0, K_2 }, { SDL_SCANCODE_C, 0, K_3 },
 	{ SDL_SCANCODE_D, 0, K_4 }, { SDL_SCANCODE_E, 0, K_5 }, { SDL_SCANCODE_F, 0, K_6 },
-	{ SDL_SCANCODE_1, 0, K_START }, { SDL_SCANCODE_I, 0, K_SELECT },
+	{ SDL_SCANCODE_1, 0, K_START }, { SDL_SCANCODE_I, 0, K_SELECT }, { SDL_SCANCODE_5, 0, K_SELECT },
 	{ SDL_SCANCODE_PAGEUP, 1, K_UP }, { SDL_SCANCODE_PAGEDOWN, 1, K_DOWN }, { SDL_SCANCODE_HOME, 1, K_LEFT }, { SDL_SCANCODE_END, 1, K_RIGHT },
 	{ SDL_SCANCODE_K, 1, K_1 }, { SDL_SCANCODE_L, 1, K_2 }, { SDL_SCANCODE_M, 1, K_3 },
 	{ SDL_SCANCODE_N, 1, K_4 }, { SDL_SCANCODE_O, 1, K_5 }, { SDL_SCANCODE_P, 1, K_6 },
-	{ SDL_SCANCODE_2, 1, K_START }, { SDL_SCANCODE_9, 1, K_SELECT },
+	{ SDL_SCANCODE_2, 1, K_START }, { SDL_SCANCODE_9, 1, K_SELECT }, { SDL_SCANCODE_6, 1, K_SELECT },
 };
 static const u32 LT = 0x10000, RT = 0x20000;
 /* what the six buttons are on the Dreamcast pad */
@@ -391,6 +397,8 @@ static int read_keys(bool menu)
 			if (menu && !down && !was && !dead[p][b]) return K_1;
 			continue;
 		}
+		/* Start held, then button 4: quit, as everywhere on the cabinet */
+		if (down && b == K_4 && held[p][K_START]) { printf("quit: Start + button 4\n"); pandory_exit_code = 0; exit_wanted = true; return -1; }
 		if (down && (b == K_SELECT || menu)) return b;
 	}
 	return -1;
@@ -557,7 +565,7 @@ static void find_games(const string& dir, int depth, vector<GameFile>& out)
 {
 	DIR* d = opendir(dir.c_str());
 	if (!d) return;
-	vector<string> sub, gdi, other;
+	vector<string> sub, gdi, cue, other;
 	while (dirent* e = readdir(d))
 	{
 		const string n = e->d_name;
@@ -566,9 +574,11 @@ static void find_games(const string& dir, int depth, vector<GameFile>& out)
 		if (stat((dir + "/" + n).c_str(), &st)) continue;
 		if (S_ISDIR(st.st_mode)) sub.push_back(n);
 		else if (ends(n, ".gdi")) gdi.push_back(n);
+		else if (ends(n, ".cue")) cue.push_back(n);
 		else if (ends(n, ".cdi") || ends(n, ".chd")) other.push_back(n);
 	}
 	closedir(d);
+	if (gdi.empty()) other.insert(other.end(), cue.begin(), cue.end());    /* a .cue beside a .gdi is the same game */
 	for (size_t i = 0; i < gdi.size(); i++)
 	{
 		/* one .gdi in a folder of its own: the folder names the game */
@@ -611,7 +621,7 @@ bool pandory_pick_game(char* path, int size)
 		if (g.empty())
 		{
 			line(p, 6, 1, "   NO GAMES FOUND");
-			line(p, 8, 0, "   PUT .CHD .GDI OR .CDI FILES IN");
+			line(p, 8, 0, "   PUT .CHD .CUE .GDI OR .CDI FILES IN");
 			line(p, 9, 0, "   %.36s", dir.size() > 36 ? dir.c_str() + dir.size() - 36 : dir.c_str());
 		}
 		line(p, 25, 3, "  A START   B QUIT   %d/%d", g.empty() ? 0 : at + 1, (int)g.size());
@@ -648,8 +658,46 @@ bool pandory_pick_game(char* path, int size)
 	line(p, 14, 0, "  %.38s", g[at].name.c_str());
 	page_show(p);
 	snprintf(path, size, "%s", g[at].path.c_str());
+	picked = true;
 	keys_reset();
 	return true;
+}
+
+void disc_error(const char* why)
+{
+	printf("disc: %s\n", why);
+	disc_wrong = why;
+}
+bool pandory_open_failed()
+{
+	if (disc_wrong.empty()) disc_error("not a disc image that can be read");
+	const string why = disc_wrong;
+	disc_wrong.clear();
+	if (!picked) return false;
+	keys_reset();
+	Page p;
+	memset(&p, 0, sizeof(p));
+	line(p, 6, 2, "  THIS GAME CANNOT BE OPENED");
+	line(p, 8, 1, "  %.36s", game_name.c_str());
+	for (int i = 0; i < 6 && i * 36 < (int)why.size(); i++) line(p, 10 + i, 0, "  %.36s", why.c_str() + i * 36);
+	line(p, 25, 3, "  A BACK TO THE LIST");
+	page_show(p);
+	for (int k = -1; k != K_1 && k != K_2 && !exit_wanted; k = read_keys(true)) { test_keys(); SDL_Delay(15); }
+	return !exit_wanted;
+}
+
+u8* pandory_flash();
+void pandory_clock()
+{
+	/* seconds since 1950 in local time; a box that lost its clock starts in 2000 */
+	time_t now = time(NULL);
+	struct tm t;
+	if (now < 946684800) now = 946684800;
+	localtime_r(&now, &t);
+	settings.dreamcast.RTC = (u32)(timegm(&t) + 631152000);
+	const int had = pandory_flash_fix(pandory_flash(), settings.dreamcast.RTC);
+	printf("console: %04d-%02d-%02d %02d:%02d, 60 Hz, %s\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
+		had ? "settings from the flash file" : "no flash file: American settings");
 }
 
 /* ---- the menu over a stopped game ---- */

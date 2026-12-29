@@ -1,18 +1,20 @@
 REICAST (DREAMCAST) FOR THE PANDORY DX
 ======================================
 The Dreamcast emulator reicast r7, from its OpenPandora version, for one or two
-players. This is a FIRST TEST BUILD: it has not been run on a cabinet yet, and
-no commercial game has been tried with it. No games or BIOS files are included.
+players. This is a FIRST TEST BUILD: it has not been run on a cabinet yet. Four
+games were started on a PC (Marvel vs. Capcom 2, Crazy Taxi 2, Jet Set Radio,
+Unreal Tournament). No games or BIOS files are included.
 
 INSTALL
 1. Copy the folders "pandory" and "roms_pandory" to the root of your card.
 2. BIOS: put your own Dreamcast files in  pandory/reicast/data/
-      dc_boot.bin    2 MB
+      dc_boot.bin    2 MB (dc_bios.bin is the same file)
       dc_flash.bin   128 KB
    Without them a simple replacement is used. Many games then do not start,
-   and there is no music from the disc.
+   and there is no music from the disc. The console's clock is set by itself.
 3. Games: put them in  pandory/reicast/games/  (folders in it are searched too)
-      .chd    one file; the usual version 5 works
+      .chd    one file, the smallest; the usual version 5 works
+      .cue    with its .bin files, each game in a folder of its own
       .gdi    with its track files, each game in a folder of its own
       .cdi    not tested
 4. Start "reicast" from the scripts list and choose a game.
@@ -24,13 +26,14 @@ CONTROLS (both players)
                   R  L  A  B  X  Y                 DRIVING (gas, brake)
   Start           Start
   1 + 2 together  the menu (Select does the same)
+  Start + D       quit (hold Start, press button 4; player 2: Start + N)
 In the list and the menu: stick to move, A or Start chooses, B goes back.
 The Start keys act a tenth of a second late, so that pressing both opens the
 menu without starting the game first.
 
 THE MENU (1 + 2)
-  VOLUME          starts at 10 percent, because the cabinet's own mixer can be
-                  at its maximum
+  VOLUME          the emulator's own level, 100 percent at first; the cabinet's
+                  volume knob comes on top
   BUTTONS         the three layouts above
   JOYSTICK IS     PAD AND STICK, PAD, ANALOG STICK
   FRAME SKIP      AUTO leaves out a picture when the graphics cannot keep up,

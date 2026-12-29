@@ -47,12 +47,30 @@ static void callback(void*, Uint8* out, int bytes)
 	pthread_mutex_unlock(&lock);
 }
 
+/* The card can still be in use for a moment by what ran before. After a few tries the other choice, never an empty name */
+static SDL_AudioDeviceID open_device(const SDL_AudioSpec* want, SDL_AudioSpec* have)
+{
+	for (;;)
+	{
+		const char* name = getenv("AUDIODEV");
+		for (int i = 1; i <= 5; i++)
+		{
+			const SDL_AudioDeviceID id = SDL_OpenAudioDevice(NULL, 0, want, have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+			if (id) return id;
+			printf("audio: try %d with %s: %s\n", i, name ? name : "the default device", SDL_GetError());
+			SDL_Delay(200);
+		}
+		if (!name) return 0;
+		unsetenv("AUDIODEV");
+	}
+}
+
 static void init()
 {
 	SDL_AudioSpec want, have;
 	memset(&want, 0, sizeof(want));
 	want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = callback;
-	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) dev = open_device(&want, &have);
 	clock_start = pandory_ns();
 	if (!dev) { printf("audio: no sound (%s)\n", SDL_GetError()); return; }
 	step = (u32)(44100.0 * 65536 / have.freq + 0.5);

@@ -40,6 +40,9 @@ bool pandory_pick_game(char* path, int size);       /* the game list; false: qui
 void pandory_poll();                                /* once a vblank */
 void pandory_pad(u32 port);                         /* a maple read of the pad: fills kcode, joyx, ... */
 void pandory_game_opened(const char* path);
+void disc_error(const char* why);                   /* a disc image that cannot be used: to the log, and kept for the screen */
+bool pandory_open_failed();                         /* shows it; false: there is no list to go back to */
+void pandory_clock();                               /* the console's clock and settings, after the BIOS files are loaded */
 bool pandory_exit_wanted();
 void pandory_shutdown();                            /* after the threads ended */
 extern bool pandory_no_bios;                        /* dc_boot.bin or dc_flash.bin missing: the list says so */
