@@ -6,6 +6,10 @@
 Disc* chd_parse(const wchar* file);
 Disc* gdi_parse(const wchar* file);
 Disc* cdi_parse(const wchar* file);
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+Disc* cue_parse(const wchar* file);
+#endif
 #if HOST_OS==OS_WINDOWS
 Disc* ioctl_parse(const wchar* file);
 #endif
@@ -18,6 +22,9 @@ Disc*(*drivers[])(const wchar* path)=
 	chd_parse,
 	gdi_parse,
 	cdi_parse,
+#ifdef TARGET_PANDORY
+	cue_parse,
+#endif
 #if HOST_OS==OS_WINDOWS
 	ioctl_parse,
 #endif
@@ -138,6 +145,14 @@ Disc* OpenDisc(const wchar* fn)
 	
 	for (int i=0;drivers[i] && !(rv=drivers[i](fn));i++) ;
 
+#ifdef TARGET_PANDORY
+	if (rv && rv->tracks.empty())
+	{
+		disc_error("there are no tracks in this image");
+		delete rv;
+		return 0;
+	}
+#endif
 	return rv;
 }
 
@@ -191,6 +206,12 @@ bool InitDrive(u32 fileflags)
 #else
 	int gfrv=0;
 #endif
+#ifdef TARGET_PANDORY
+	//what cannot be opened is said on the screen; then the list comes again
+	bool opened=false;
+	while (gfrv > 0 && !(opened=InitDrive_(fn)))
+		gfrv=pandory_open_failed() ? GetFile(fn,0,fileflags) : 0;
+#endif
 	if (gfrv == 0)
 	{
 		NullDriveDiscType=NoDisk;
@@ -211,7 +232,11 @@ bool InitDrive(u32 fileflags)
 
 	SaveSettings();
 
+#ifdef TARGET_PANDORY
+	if (!opened)
+#else
 	if (!InitDrive_(fn))
+#endif
 	{
 		//msgboxf("Selected image failed to load",MBX_ICONERROR);
 			NullDriveDiscType=NoDisk;

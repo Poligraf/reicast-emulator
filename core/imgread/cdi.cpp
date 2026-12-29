@@ -8,6 +8,12 @@
 
 Disc* cdi_parse(const wchar* file)
 {
+#ifdef TARGET_PANDORY
+	//(it takes any file for a disc without tracks)
+	const size_t len=strlen(file);
+	if (len<4 || stricmp(file+len-4,".cdi")!=0)
+		return 0;
+#endif
 	core_file* fsource=core_fopen(file);
 
 	if (!fsource)
