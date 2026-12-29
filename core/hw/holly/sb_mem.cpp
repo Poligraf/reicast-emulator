@@ -50,6 +50,10 @@ bool LoadRomFiles(const string& root)
 	return true;
 }
 
+#ifdef TARGET_PANDORY
+u8* pandory_flash() { return sys_nvmem.data; }
+#endif
+
 void SaveRomFiles(const string& root)
 {
 	sys_nvmem.Save(root, ROM_PREFIX, "nvmem.bin", "nvmem");

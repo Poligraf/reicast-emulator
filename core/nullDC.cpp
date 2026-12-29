@@ -212,6 +212,7 @@ int dc_init(int argc,wchar* argv[])
 #ifdef TARGET_PANDORY
 	if (pandory_exit_wanted())
 		return -5;
+	pandory_clock();
 #endif
 	
 	mem_map_default();
