@@ -5,6 +5,17 @@
 #include "hw/holly/holly_intc.h"
 #include "hw/holly/sb.h"
 
+//the SH4's interrupt bits belong to two threads (pandory/sound_thread.cpp)
+#ifdef TARGET_PANDORY
+#include "pandory/sound_thread.h"
+enum { MCI_SCPU=1<<5, MCI_TIMERA=1<<6, MCI_TIMERB=1<<7, MCI_TIMERC=1<<8 };
+#define MCIPD_SET(name,bit) __sync_fetch_and_or(&MCIPD->full,bit)
+#define MCIPD_CLEAR(bits) __sync_fetch_and_and(&MCIPD->full,~(bits))
+#else
+#define MCIPD_SET(name,bit) MCIPD->name=1
+#define MCIPD_CLEAR(bits) MCIPD->full&=~(bits)
+#endif
+
 #define SH4_IRQ_BIT (1<<(holly_SPU_IRQ&255))
 
 CommonData_struct* CommonData;
@@ -64,6 +75,9 @@ void update_arm_interrupts()
 //sh4 side
 void UpdateSh4Ints()
 {
+#ifdef TARGET_PANDORY
+	if (snd_ints_later()) return;
+#endif
 	u32 p_ints = MCIEB->full & MCIPD->full;
 	if (p_ints)
 	{
@@ -127,17 +141,17 @@ public:
 					if (id==0)
 					{
 						SCIPD->TimerA=1;
-						MCIPD->TimerA=1;
+						MCIPD_SET(TimerA,MCI_TIMERA);
 					}
 					else if (id==1)
 					{
 						SCIPD->TimerB=1;
-						MCIPD->TimerB=1;
+						MCIPD_SET(TimerB,MCI_TIMERB);
 					}
 					else
 					{
 						SCIPD->TimerC=1;
-						MCIPD->TimerC=1;
+						MCIPD_SET(TimerC,MCI_TIMERC);
 					}
 				}
 			}
@@ -206,7 +220,7 @@ void WriteAicaReg(u32 reg,u32 data)
 		if (data & (1<<5))
 		{
 			verify(sz!=1);
-			MCIPD->SCPU=1;
+			MCIPD_SET(SCPU,MCI_SCPU);
 			UpdateSh4Ints();
 		}
 		//Read only
@@ -215,7 +229,7 @@ void WriteAicaReg(u32 reg,u32 data)
 	case MCIRE_addr:
 		{
 			verify(sz!=1);
-			MCIPD->full&=~data;
+			MCIPD_CLEAR(data);
 			UpdateSh4Ints();
 			//Write only
 		}

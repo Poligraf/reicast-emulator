@@ -67,6 +67,11 @@ ifdef FOR_LINUX
     RZDCY_MODULES += linux-dist/
 endif
 
+ifdef FOR_PANDORY
+    RZDCY_MODULES += pandory/ rend/mali/ deps/libchdr/
+    RZDCY_MODULES := $(filter-out deps/chdr/,$(RZDCY_MODULES))
+endif
+
 RZDCY_FILES := $(foreach dir,$(addprefix $(RZDCY_SRC_DIR)/,$(RZDCY_MODULES)),$(wildcard $(dir)*.cpp))
 RZDCY_FILES += $(foreach dir,$(addprefix $(RZDCY_SRC_DIR)/,$(RZDCY_MODULES)),$(wildcard $(dir)*.c))
 RZDCY_FILES += $(foreach dir,$(addprefix $(RZDCY_SRC_DIR)/,$(RZDCY_MODULES)),$(wildcard $(dir)*.S))

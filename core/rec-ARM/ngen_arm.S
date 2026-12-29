@@ -51,19 +51,10 @@ BCS     CSYM(TAWriteSQ_vram)
 MOV     R1, #1
 B       CSYM(_Z8YUV_dataPjj)
 
-CSYM(TAWriteSQ_vram):				@vram write ..
-#ifdef TARGET_IPHONE
-bkpt #0
-#else
-bkpt
-#endif
-ubfx r0,r3,#5,#18		@ get vram offset
-add r3,r1,#0x04000000	@ get vram ptr from r1, part 1
-add r3,#512				@ get ram ptr from r1, part 2
-add r3,r0,lsl #5		@ ram + offset
-vldm r1,{d0-d3}
-vstm r3,{d0-d3}
-bx lr
+CSYM(TAWriteSQ_vram):				@vram write .. r0: data, r3: address & 0x1FFFFFF
+mov r1,r0
+mov r0,r3
+b CSYM(ta_sq_vram)
 
 
 #if FEAT_SHREC != DYNAREC_NONE
@@ -121,6 +112,18 @@ CSYM(ngen_blockcheckfail):
     bx r0
 
 
+@ all of a block's code: r0 its address, r1 the code in RAM, r2 the copy, r3 words
+.global CSYM(ngen_blockcheck)
+HIDDEN(ngen_blockcheck)
+CSYM(ngen_blockcheck):
+	ldr r12,[r1],#4
+	ldr r4,[r2],#4
+	cmp r12,r4
+	bne CSYM(ngen_blockcheckfail)
+	subs r3,r3,#1
+	bne CSYM(ngen_blockcheck)
+	bx lr
+
 @@@@@@@@@@ ngen_mainloop @@@@@@@@@@
 
 @ you can load the address of the sh4 reg struct on the mainloop init
@@ -148,6 +151,24 @@ push { r4-r12,lr }
 	
 	b CSYM(no_update)			@Go to mainloop !
 
+
+#ifdef TARGET_PANDORY
+	@the same as intc_sched, but C is only needed when something is due (sh4_sched_next, interrupt_pend)
+	.global CSYM(intc_sched_fast)
+	HIDDEN(intc_sched_fast)
+CSYM(intc_sched_fast):
+	ldr r0,[r8,#-152]
+	add r9,r9,#SH4_TIMESLICE
+	subs r1,r0,#SH4_TIMESLICE
+	bmi 1f
+	ldr r2,[r8,#-148]
+	str r1,[r8,#-152]
+	cmp r2,#0
+	bxeq lr
+	mov r4,lr
+	b do_iter
+1:	sub r9,r9,#SH4_TIMESLICE	@as it was
+#endif
 
 	@this code is here for fall-through behavior of do_iter
 	.global CSYM(intc_sched)

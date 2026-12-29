@@ -47,6 +47,10 @@ void SerialWrite(u32 addr, u32 data)
 {
 	if (settings.debug.SerialConsole) {
 		putc(data, stdout);
+#ifdef REC_TEST
+		void rectest_serial(u32 c);
+		rectest_serial(data);
+#endif
 	}
 }
 

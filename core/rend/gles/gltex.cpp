@@ -567,8 +567,20 @@ void killtex()
 	TexCache.clear();
 }
 
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+void maltex_mark_dirty(void* tex);
+#endif
 void rend_text_invl(vram_block* bl)
 {
+#ifdef TARGET_PANDORY
+	if (!popt.old_rend)
+	{
+		maltex_mark_dirty(bl->userdata);
+		libCore_vramlock_Unlock_block_wb(bl);
+		return;
+	}
+#endif
 	TextureCacheData* tcd = (TextureCacheData*)bl->userdata;
 	tcd->dirty=FrameCount;
 	tcd->lock_block=0;

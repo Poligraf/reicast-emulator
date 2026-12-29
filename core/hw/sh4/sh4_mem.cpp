@@ -3,6 +3,7 @@
 	Most of the work is now delegated on vtlb and only helpers are here
 */
 #include "types.h"
+#include "hw/sh4/dyna/blockmanager.h"
 
 #include "sh4_mem.h"
 #include "hw/holly/sb_mem.h"
@@ -238,6 +239,10 @@ void WriteMemBlock_nommu_dma(u32 dst,u32 src,u32 size)
 	void* dst_ptr=_vmem_get_ptr2(dst,dst_msk);
 	void* src_ptr=_vmem_get_ptr2(src,src_msk);
 
+#if FEAT_SHREC != DYNAREC_NONE
+	bm_RamWriteRange(dst,size);
+#endif
+
 	if (dst_ptr && src_ptr)
 	{
 		memcpy((u8*)dst_ptr+(dst&dst_msk),(u8*)src_ptr+(src&src_msk),size);
@@ -260,6 +265,10 @@ void WriteMemBlock_nommu_ptr(u32 dst,u32* src,u32 size)
 	verify(size % 4 == 0);
 
 	void* dst_ptr=_vmem_get_ptr2(dst,dst_msk);
+
+#if FEAT_SHREC != DYNAREC_NONE
+	bm_RamWriteRange(dst,size);
+#endif
 
 	if (dst_ptr)
 	{

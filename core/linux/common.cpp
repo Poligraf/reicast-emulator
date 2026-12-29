@@ -31,6 +31,9 @@
 
 #if !defined(TARGET_NO_EXCEPTIONS)
 bool ngen_Rewrite(unat& addr,unat retadr,unat acc);
+#ifdef TARGET_PANDORY
+void pandory_crash_note(int sig, siginfo_t* si, void* uc);
+#endif
 u32* ngen_readm_fail_v2(u32* ptr,u32* regs,u32 saddr);
 bool VramLockedWrite(u8* address);
 bool BM_LockedWrite(u8* address);
@@ -67,7 +70,11 @@ void fault_handler (int sn, siginfo_t * si, void *segfault_ctx)
 	//printf("mprot hit @ ptr 0x%08X @@ code: %08X, %d\n",si->si_addr,ctx->uc_mcontext.arm_pc,dyna_cde);
 
 	
-	if (VramLockedWrite((u8*)si->si_addr) || BM_LockedWrite((u8*)si->si_addr))
+	if (
+#if FEAT_SHREC != DYNAREC_NONE
+		bm_RamWriteAccess((u8*)si->si_addr) ||
+#endif
+		VramLockedWrite((u8*)si->si_addr) || BM_LockedWrite((u8*)si->si_addr))
 		return;
 	#if FEAT_SHREC == DYNAREC_JIT
 		#if HOST_CPU==CPU_ARM
@@ -96,6 +103,9 @@ void fault_handler (int sn, siginfo_t * si, void *segfault_ctx)
 	else
 	{
 		printf("SIGSEGV @ %p (fault_handler+0x%p) ... %p -> was not in vram\n", ctx.pc, ctx.pc - (unat)fault_handler, si->si_addr);
+#ifdef TARGET_PANDORY
+		pandory_crash_note(sn,si,segfault_ctx);
+#endif
 		die("segfault");
 		signal(SIGSEGV, SIG_DFL);
 	}
@@ -326,7 +336,9 @@ void common_linux_setup()
 
 	enable_runfast();
 	install_fault_handler();
+#ifndef TARGET_PANDORY      //there: pandory_start
 	signal(SIGINT, exit);
+#endif
 	
 	settings.profile.run_counts=0;
 	

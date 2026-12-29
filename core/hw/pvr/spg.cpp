@@ -1,3 +1,6 @@
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#endif
 #include "spg.h"
 #include "Renderer_if.h"
 #include "pvr_regs.h"
@@ -91,6 +94,16 @@ int mips_counter;
 double full_rps;
 
 u32 fskip=0;
+#ifdef TARGET_PANDORY
+// after a menu: the speed counts from here
+void spg_pause_over()
+{
+	last_fps=os_GetSeconds();
+	vblk_cnt=0;
+	memset(&pprof,0,sizeof(pprof));
+}
+#endif
+
 //called from sh4 context , should update pvr/ta state and everything else
 int spg_line_sched(int tag, int cycl, int jit)
 {
@@ -158,6 +171,9 @@ int spg_line_sched(int tag, int cycl, int jit)
 					mv_c='M';
 				}
 				VertexCount=0;
+#ifdef TARGET_PANDORY
+				pandory_profile(vblk_cnt, ts, spd_cpu*100/200);
+#endif
 				vblk_cnt=0;
 
 				char fpsStr[256];

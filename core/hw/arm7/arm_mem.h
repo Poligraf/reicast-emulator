@@ -35,6 +35,9 @@ static inline void DYNACALL WriteMemArm(u32 addr,T data)
 	addr&=0x00FFFFFF;
 	if (addr<0x800000)
 	{
+#if defined(TARGET_PANDORY) && HOST_CPU==CPU_ARM
+		__asm__ __volatile__("dmb ishst");     //the SH4 thread sees the ARM7's stores in their order
+#endif
 		*(T*)&aica_ram[addr&(ARAM_MASK-(sz-1))]=data;
 	}
 	else

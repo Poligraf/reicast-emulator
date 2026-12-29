@@ -75,7 +75,11 @@ void mcfg_Create(MapleDeviceType type,u32 bus,u32 port)
 
 void mcfg_CreateDevices()
 {
+#ifdef TARGET_PANDORY
+int numberOfControl = cfgLoadInt("players", "nb", 2);
+#else
 int numberOfControl = cfgLoadInt("players", "nb", 1);
+#endif
 #if DC_PLATFORM == DC_PLATFORM_DREAMCAST
 	if (numberOfControl <= 0)
 		numberOfControl = 1;

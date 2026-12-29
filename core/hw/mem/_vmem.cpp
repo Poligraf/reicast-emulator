@@ -98,6 +98,21 @@ void* _vmem_read_const(u32 addr,bool& ismem,u32 sz)
 	return 0;
 }
 
+//the same for writes
+void* _vmem_write_const(u32 addr,bool& ismem,u32 sz)
+{
+	unat  iirf=(unat)_vmem_MemInfo_ptr[addr>>24];
+	void* ptr=(void*)(iirf&~HANDLER_MAX);
+
+	ismem=ptr!=0;
+	if (!ismem)
+		return sz==1?(void*)_vmem_WF8[iirf/4]:sz==2?(void*)_vmem_WF16[iirf/4]:(void*)_vmem_WF32[iirf/4];
+
+	addr<<=iirf;
+	addr>>=iirf;
+	return &(((u8*)ptr)[addr]);
+}
+
 void* _vmem_page_info(u32 addr,bool& ismem,u32 sz,u32& page_sz,bool rw)
 {
 	u32   page=addr>>24;
@@ -722,16 +737,29 @@ bool _vmem_reserve()
 
 	//Area 1
 	//[0x04000000,0x05000000) -> vram (16mb, warped on dc)
+#ifdef TARGET_PANDORY
+	//once only: a write through a mirror has to notice locked textures as well, so it takes the slow way to vram.data
+	map_buffer(0x04000000,0x04000000+VRAM_SIZE,MAP_VRAM_START_OFFSET,VRAM_SIZE,true);
+#else
 	map_buffer(0x04000000,0x05000000,MAP_VRAM_START_OFFSET,VRAM_SIZE,true);
+#endif
 	
 	vram.size=VRAM_SIZE;
 	vram.data=(u8*)ptr;
+#ifdef TARGET_PANDORY
+	if (VRAM_SIZE<0x01000000)
+		unused_buffer(0x04000000+VRAM_SIZE,0x05000000);
+#endif
 
 	//[0x05000000,0x06000000) -> unused (32b path)
 	unused_buffer(0x05000000,0x06000000);
 
 	//[0x06000000,0x07000000) -> vram   mirror
+#ifdef TARGET_PANDORY
+	unused_buffer(0x06000000,0x07000000);
+#else
 	map_buffer(0x06000000,0x07000000,MAP_VRAM_START_OFFSET,VRAM_SIZE,true);
+#endif
 
 
 	//[0x07000000,0x08000000) -> unused (32b path) mirror

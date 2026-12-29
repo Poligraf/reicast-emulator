@@ -79,6 +79,18 @@ struct  tad_context
 
 };
 
+#ifdef TARGET_PANDORY
+/* the registers a picture is drawn with, as they were when it was started */
+struct RegSnap
+{
+	float scale_x, scale_y;
+	bool pixel_double, hscale;
+	u32 fog_col_vert, fog_col_ram, fog_density, fog_version, pt_alpha_ref;
+	u8 fog_table[128];
+};
+void rend_snap_regs(RegSnap& r);
+#endif
+
 struct rend_context
 {
 	u8* proc_start;
@@ -95,6 +107,9 @@ struct rend_context
 
 	FB_X_CLIP_type    fb_X_CLIP;
 	FB_Y_CLIP_type    fb_Y_CLIP;
+#ifdef TARGET_PANDORY
+	RegSnap           regs;
+#endif
 
 	List<Vertex>      verts;
 	List<u16>         idx;

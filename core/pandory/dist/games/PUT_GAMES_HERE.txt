@@ -1,0 +1,1 @@
+Put your games here: .chd files, or folders with a .gdi and its tracks.

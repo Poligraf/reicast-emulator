@@ -9,6 +9,7 @@
 #include "oslib/audiobackend_pulseaudio.h"
 #include "oslib/audiobackend_coreaudio.h"
 #include "oslib/audiobackend_omx.h"
+#include "oslib/audiobackend_pandory.h"
 
 struct SoundFrame { s16 l;s16 r; };
 #define SAMPLE_COUNT 512
@@ -72,6 +73,9 @@ bool RegisterAudioBackend(audiobackend_t *backend)
 }
 
 void RegisterAllAudioBackends() {
+		#ifdef TARGET_PANDORY
+		RegisterAudioBackend(&audiobackend_pandory);
+		#endif
 		#if HOST_OS==OS_WINDOWS
 		RegisterAudioBackend(&audiobackend_directsound);
 		#endif

@@ -43,6 +43,11 @@
 	#include "linux-dist/joystick.h"
 #endif
 
+#ifdef TARGET_PANDORY
+	#include "pandory/pandory.h"
+	#include <SDL2/SDL.h>
+#endif
+
 #ifdef TARGET_PANDORA
 	#include <signal.h>
 	#include <execinfo.h>
@@ -184,6 +189,10 @@ void UpdateInputState(u32 port)
 		return;
 	#endif
 
+	#if defined(TARGET_PANDORY)
+		pandory_pad(port);
+	#endif
+
 	#if defined(USE_JOYSTICK)
 		input_joystick_handle(joystick_fd, port);
 	#endif
@@ -220,6 +229,9 @@ void UpdateVibration(u32 port, u32 value)
 
 void os_DoEvents()
 {
+	#if defined(TARGET_PANDORY)
+		pandory_poll();
+	#endif
 	#if defined(SUPPORT_X11)
 		input_x11_handle();
 		event_x11_handle();
@@ -228,7 +240,9 @@ void os_DoEvents()
 
 void os_SetWindowText(const char * text)
 {
+	#if !defined(TARGET_PANDORY)
 	printf("%s\n",text);
+	#endif
 	#if defined(SUPPORT_X11)
 		x11_window_set_text(text);
 	#endif
@@ -247,6 +261,9 @@ void os_CreateWindow()
 	#endif
 	#if defined(USE_SDL)
 		sdl_window_create();
+	#endif
+	#if defined(TARGET_PANDORY)
+		pandory_window_create();
 	#endif
 }
 
@@ -431,6 +448,26 @@ std::vector<string> find_system_data_dirs()
 
 int main(int argc, wchar* argv[])
 {
+	#if defined(TARGET_PANDORY)
+		/* everything the program writes is in the folder of $REICAST_DATA (default: the current one) */
+		const char* data_dir = getenv("REICAST_DATA");
+		set_user_config_dir(data_dir ? data_dir : ".");
+		set_user_data_dir(data_dir ? data_dir : ".");
+		pandory_start(argc, argv);
+		if (SDL_Init(0) != 0) die("SDL: Initialization failed!");
+		common_linux_setup();
+		const int rv = dc_init(argc, argv);
+		if (rv == 0)
+		{
+			pandory_thread("sh4", 0);       /* after SDL has started its sound thread, which would inherit the core */
+			dc_run();
+		}
+		dc_term();
+		pandory_shutdown();
+		printf("end: exit code %d\n", rv && !pandory_exit_wanted() ? 1 : pandory_exit_code);
+		return rv && !pandory_exit_wanted() ? 1 : pandory_exit_code;
+	#endif
+
 	#ifdef TARGET_PANDORA
 		signal(SIGSEGV, clean_exit);
 		signal(SIGKILL, clean_exit);

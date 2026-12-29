@@ -1,4 +1,7 @@
 #include "TexCache.h"
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#endif
 #include "hw/pvr/pvr_regs.h"
 #include "hw/mem/_vmem.h"
 
@@ -163,7 +166,7 @@ inline bool IsInRange(vram_block* block,u32 offset)
 }
 
 
-vram_block* libCore_vramlock_Lock(u32 start_offset64,u32 end_offset64,void* userdata)
+vram_block* libCore_vramlock_Lock(u32 start_offset64,u32 end_offset64,void* userdata,vram_block* volatile* keep)
 {
 	vram_block* block=(vram_block* )malloc(sizeof(vram_block));
  
@@ -192,12 +195,16 @@ vram_block* libCore_vramlock_Lock(u32 start_offset64,u32 end_offset64,void* user
 	
 		vram.LockRegion(block->start,block->len);
 
+#ifndef TARGET_PANDORY
 		//TODO: Fix this for 32M wrap as well
 		if (_nvmem_enabled() && VRAM_SIZE == 0x800000) {
 			vram.LockRegion(block->start + VRAM_SIZE, block->len);
 		}
+#endif
 		
 		vramlock_list_add(block);
+		//(a write on another thread may take the block away as soon as this is unlocked)
+		if (keep) *keep=block;
 		
 		vramlist_lock.Unlock();
 	}
@@ -237,10 +244,14 @@ bool VramLockedWrite(u8* address)
 
 			vram.UnLockRegion((u32)offset&(~(PAGE_SIZE-1)),PAGE_SIZE);
 
+#ifdef TARGET_PANDORY
+			pprof.vram_faults++;
+#else
 			//TODO: Fix this for 32M wrap as well
 			if (_nvmem_enabled() && VRAM_SIZE == 0x800000) {
-				vram.UnLockRegion((u32)offset&(~(PAGE_SIZE-1)) + VRAM_SIZE,PAGE_SIZE);
+				vram.UnLockRegion(((u32)offset&(~(PAGE_SIZE-1))) + VRAM_SIZE,PAGE_SIZE);
 			}
+#endif
 			
 			vramlist_lock.Unlock();
 		}

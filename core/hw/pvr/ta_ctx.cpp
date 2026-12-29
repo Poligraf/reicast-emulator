@@ -2,6 +2,9 @@
 #include "ta_ctx.h"
 
 #include "hw/sh4/sh4_sched.h"
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#endif
 
 extern u32 fskip;
 extern u32 FrameCount;
@@ -125,9 +128,22 @@ cResetEvent frame_finished(false, true);
 double last_frame = 0;
 u64 last_cyces = 0;
 
+#ifdef TARGET_PANDORY
+bool rend_have_room();	// Renderer_if.cpp
+#endif
+
 bool QueueRender(TA_context* ctx)
 {
 	verify(ctx != 0);
+
+#ifdef TARGET_PANDORY
+	if (!rend_have_room())
+	{
+		tactx_Recycle(ctx);
+		fskip++;
+		return false;
+	}
+#endif
 	
 	if (FrameSkipping && frameskip) {
  		frameskip=1-frameskip;
@@ -199,6 +215,9 @@ void FinishRender(TA_context* ctx)
 	rqueue = 0;
 	mtx_rqueue.Unlock();
 
+#ifdef TARGET_PANDORY
+	if (popt.old_rend)	// else the gl thread does it, when the picture is uploaded
+#endif
 	tactx_Recycle(ctx);
 	frame_finished.Set();
 }
@@ -234,7 +253,11 @@ void tactx_Recycle(TA_context* poped_ctx)
 {
 	mtx_pool.Lock();
 	{
+#ifdef TARGET_PANDORY
+		if (ctx_pool.size()>4)	// two more are on their way through the renderer's threads
+#else
 		if (ctx_pool.size()>2)
+#endif
 		{
 			poped_ctx->Free();
 			delete poped_ctx;

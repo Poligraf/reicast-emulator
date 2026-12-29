@@ -388,7 +388,7 @@ gl_ctx gl;
 int screen_width;
 int screen_height;
 
-#if (HOST_OS != OS_DARWIN) && !defined(TARGET_NACL32)
+#if (HOST_OS != OS_DARWIN) && !defined(TARGET_NACL32) && !defined(TARGET_PANDORY)
 #if defined(GLES) && !defined(USE_SDL)
 	// Create a basic GLES context
 	bool gl_init(void* wind, void* disp)
@@ -999,7 +999,7 @@ bool gles_init()
 #if defined(GLES) && HOST_OS != OS_DARWIN && !defined(TARGET_NACL32)
 	#ifdef TARGET_PANDORA
 	fbdev=open("/dev/fb0", O_RDONLY);
-	#else
+	#elif !defined(TARGET_PANDORY)
 	eglSwapInterval(gl.setup.display,1);
 	#endif
 #endif
@@ -1696,6 +1696,7 @@ bool RenderFrame()
 		}
 
 		tryfit(xvals,yvals);
+		ShaderUniforms.fog_coefs[0]=fog_coefs[0]; ShaderUniforms.fog_coefs[1]=fog_coefs[1]; // was never handed over: no table fog
 	}
 
 	glUseProgram(gl.modvol_shader.program);

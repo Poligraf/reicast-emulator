@@ -166,6 +166,35 @@ else ifneq (,$(findstring beagle,$(platform)))
     CFLAGS += -D TARGET_BEAGLE -fsingle-precision-constant
     USE_GLES := 1
 
+# Pandory DX cabinet (RK3128: Cortex-A7, Mali-400; SDL2, GLES2). From the OpenPandora target below: no X11, hard float.
+#   make platform=pandory CC_PREFIX=.../arm-linux-gnueabihf- SDL_INC=<folder that holds SDL2/> DEV_LIBS=<the device's libraries>
+# platform=pandorypc is the same program for this PC (tests of everything but the ARM dynarec)
+else ifneq (,$(findstring pandory,$(platform)))
+    FOR_PANDORY := 1
+    WEBUI :=
+    USE_OSS :=
+    USE_EVDEV :=
+    USE_ALSA :=
+    USE_JOYSTICK :=
+    USE_GLES := 1
+    NO_NIXPROF := 1
+    CFLAGS += -D TARGET_PANDORY -D TARGET_NO_WEBUI -D TARGET_NO_NIXPROF -D TARGET_NO_COREIO_HTTP -D MESA_EGL_NO_X11_HEADERS -D PNG_ARM_NEON_OPT=0 -fsingle-precision-constant
+    CFLAGS += -D WANT_RAW_DATA_SECTOR=0 -D WANT_SUBCODE=0 -D VERIFY_BLOCK_CRC=0
+    INCS += -I$(LOCAL_PATH)/../../core/deps/libchdr/include -I$(LOCAL_PATH)/../../core/deps/libchdr
+    ifneq (,$(findstring pandorypc,$(platform)))
+        NOT_ARM := 1
+        X64_REC := 1
+        CFLAGS += -D TARGET_LINUX_x64 -D TARGET_NO_AREC
+        LIBS += -lSDL2
+    else
+        MFLAGS += -marm -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
+        ASFLAGS += -marm -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
+        CFLAGS += -D TARGET_LINUX_ARMELv7 -D ARM_HARDFP
+        CFLAGS += $(MFLAGS)
+        INCS += -I$(SDL_INC)
+        LIBS += -L$(DEV_LIBS) -Wl,-rpath-link,$(DEV_LIBS) -l:libSDL2-2.0.so.0
+    endif
+
 # Pandora
 else ifneq (,$(findstring pandora,$(platform)))
     FOR_PANDORA := 1
@@ -240,7 +269,10 @@ LDFLAGS += -g -Wl,-Map,$(notdir $@).map,--gc-sections -Wl,-O3 -Wl,--sort-common
 
 CFLAGS += -g -O3 -D RELEASE -c -D USES_HOMEDIR #-D NO_REND
 CFLAGS += -frename-registers -fno-strict-aliasing
-CFLAGS += -ffast-math -ftree-vectorize
+ifndef FOR_PANDORY
+CFLAGS += -ffast-math
+endif
+CFLAGS += -ftree-vectorize
 
 CXXFLAGS += -fno-rtti -fpermissive -fno-operator-names
 
@@ -328,7 +360,11 @@ endif
 # GLES on x11?
 ifdef USE_GLES
     CXXFLAGS += -DGLES
-    LIBS += -lEGL -lGLESv2
+    ifdef FOR_PANDORY
+        LIBS += -lGLESv2
+    else
+        LIBS += -lEGL -lGLESv2
+    endif
 else
     LIBS += -ldl -lGL #for desktop gl
 endif

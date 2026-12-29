@@ -128,9 +128,17 @@ offset>>=2;
 
 }
 
+#ifdef TARGET_PANDORY
+// a program that reads a write-only register, or writes a read-only one, is not worth ending for
+static u32 sb_odd(const char* what, u32 addr) { static int n; if (n++ < 8) printf("system bus: %s of register %08X\n", what, addr); return 0; }
+u32 sbio_read_noacc(u32 addr) { return sb_odd("read", addr); }
+void sbio_write_noacc(u32 addr, u32 data) { sb_odd("write", addr); }
+void sbio_write_const(u32 addr, u32 data) { sb_odd("write", addr); }
+#else
 u32 sbio_read_noacc(u32 addr) { verify(false); return 0; }
 void sbio_write_noacc(u32 addr, u32 data) { verify(false); }
 void sbio_write_const(u32 addr, u32 data) { verify(false); }
+#endif
 
 void sb_write_zero(u32 addr, u32 data) { verify(data==0); }
 void sb_write_gdrom_unlock(u32 addr, u32 data) { verify(data==0 || data==0x001fffff || data==0x42fe); } /* CS writes 0x42fe*/

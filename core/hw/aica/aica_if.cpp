@@ -12,6 +12,12 @@
 
 #include <time.h>
 
+#ifdef TARGET_PANDORY
+#include "pandory/sound_thread.h"
+#define libAICA_ReadReg snd_read_reg
+#define libAICA_WriteReg snd_write_reg
+#endif
+
 VArray2 aica_ram;
 u32 VREG;//video reg =P
 u32 ARMRST;//arm reset reg
@@ -120,6 +126,9 @@ u32 ReadMem_aica_reg(u32 addr,u32 sz)
 void ArmSetRST()
 {
 	ARMRST&=1;
+#ifdef TARGET_PANDORY
+	snd_sync();
+#endif
 	libARM_SetResetState(ARMRST);
 }
 void WriteMem_aica_reg(u32 addr,u32 data,u32 sz)

@@ -15,6 +15,7 @@
 #include "descrambl.h"
 
 #include "hw/sh4/sh4_mem.h"
+#include "hw/sh4/sh4_mmr.h"
 
 #include "hw/naomi/naomi_cart.h"
 
@@ -566,6 +567,9 @@ void reios_boot() {
 	WriteMem32(dc_bios_entrypoint_gd_do_bioscall, REIOS_OPCODE);
 	//Infinitive loop for arm !
 	WriteMem32(0x80800000, 0xEAFFFFFE);
+
+	//the boot rom leaves the dma controller switched on (on-demand mode); without it no texture or list dma works
+	WriteMem32(0xFFA00040, 0x8201);
 
 	if (settings.reios.ElfFile.size()) {
 		if (!reios_loadElf(settings.reios.ElfFile)) {

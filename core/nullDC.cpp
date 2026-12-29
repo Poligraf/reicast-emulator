@@ -14,6 +14,10 @@
 #include "hw/sh4/sh4_mem.h"
 
 #include "webui/server.h"
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#include "pandory/sound_thread.h"
+#endif
 #include "hw/naomi/naomi_cart.h"
 
 settings_t settings;
@@ -42,6 +46,11 @@ settings_t settings;
 int GetFile(char *szFileName, char *szParse=0,u32 flags=0) 
 {
 	cfgLoadStr("config","image",szFileName,"null");
+#ifdef TARGET_PANDORY
+	if (strcmp(szFileName,"null")==0 && settings.reios.ElfFile.empty() && !pandory_pick_game(szFileName, 512))
+		return 0;
+	pandory_game_opened(settings.reios.ElfFile.empty() ? szFileName : settings.reios.ElfFile.c_str());
+#endif
 	if (strcmp(szFileName,"null")==0)
 	{
 	#if HOST_OS==OS_WINDOWS
@@ -110,6 +119,9 @@ void plugins_Term()
 
 void plugins_Reset(bool Manual)
 {
+#ifdef TARGET_PANDORY
+	snd_sync();
+#endif
 	libPvr_Reset(Manual);
 	libGDR_Reset(Manual);
 	libAICA_Reset(Manual);
@@ -130,9 +142,11 @@ cThread webui_thd(&webui_th,0);
 
 int dc_init(int argc,wchar* argv[])
 {
+#ifndef TARGET_PANDORY		// (a write for each character, on the emulation's thread)
 	setbuf(stdin,0);
 	setbuf(stdout,0);
 	setbuf(stderr,0);
+#endif
 	if (!_vmem_reserve())
 	{
 		printf("Failed to alloc mem\n");
@@ -171,6 +185,9 @@ int dc_init(int argc,wchar* argv[])
 			return -3;
 		else
 			printf("Did not load bios, using reios\n");
+#ifdef TARGET_PANDORY
+		pandory_no_bios = !settings.bios.UseReios;
+#endif
 	}
 
 #if FEAT_SHREC != DYNAREC_NONE
@@ -192,6 +209,10 @@ int dc_init(int argc,wchar* argv[])
 	mem_Init();
 
 	plugins_Init();
+#ifdef TARGET_PANDORY
+	if (pandory_exit_wanted())
+		return -5;
+#endif
 	
 	mem_map_default();
 
@@ -217,12 +238,19 @@ void dc_run()
 
 void dc_term()
 {
+#ifdef TARGET_PANDORY
+	snd_stop();
+#endif
 	sh4_cpu.Term();
 	plugins_Term();
 	_vmem_release();
 
 #ifndef _ANDROID
 	SaveSettings();
+#endif
+#ifdef TARGET_PANDORY
+	//what reios leaves in the flash is no use to the real bios, which would load it in place of dc_flash.bin
+	if (!pandory_no_bios && !settings.bios.UseReios)
 #endif
 	SaveRomFiles(get_writable_data_path("/data/"));
     

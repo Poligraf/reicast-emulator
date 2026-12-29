@@ -3,6 +3,9 @@
 */
 
 #include "types.h"
+#ifdef TARGET_PANDORY
+#include "pandory/sound_thread.h"
+#endif
 
 #include "../sh4_interpreter.h"
 #include "../sh4_opcode_list.h"
@@ -204,8 +207,12 @@ int AicaUpdate(int tag, int c, int j)
 
 	//if (aica_sample_cycles>=AICA_SAMPLE_CYCLES)
 	{
+#ifdef TARGET_PANDORY
+		snd_slice();
+#else
 		UpdateArm(512*32);
 		UpdateAica(1*32);
+#endif
 		//aica_sample_cycles-=AICA_SAMPLE_CYCLES;
 	}
 

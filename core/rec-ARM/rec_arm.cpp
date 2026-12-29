@@ -1,6 +1,8 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include "types.h"
+#include <algorithm>
+#include <map>
 
 #if FEAT_SHREC == DYNAREC_JIT
 #include "hw/sh4/sh4_opcode_list.h"
@@ -11,6 +13,9 @@
 #include "hw/sh4/sh4_core.h"
 #include "hw/sh4/dyna/ngen.h"
 #include "hw/sh4/sh4_mem.h"
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#endif
 
 /*
 
@@ -42,8 +47,34 @@
 
 */
 
+#ifdef TARGET_PANDORY
+//a memory access in translated code, for the fault handler
+struct MemSite
+{
+	u16 code;      //which instruction of the block
+	u8 kind;       //mem_op_type, 8: a read
+	u8 rt;         //number of the data register
+	s16 offs;      //guest address = ra + offs
+	u8 ra;
+	u8 guest;      //the guest register, if a pointer was made from it
+};
+#endif
+
 struct DynaRBI: RuntimeBlockInfo
 {
+#ifdef TARGET_PANDORY
+	vector<MemSite> sites;
+
+	//a block that jumps to itself (REC_LOOP), see loop_prepare
+	struct Pin { u8 reg,host; bool fpr,load,store; };
+	vector<Pin> pins;          //guest registers that stay in host registers
+	bool loop;
+	bool idle;                 //it only waits for something in memory
+	u32 loop_cyc;
+	u32 loop_code;             //where to go on with the next round
+
+	void StorePins();
+#endif
 	virtual u32 Relink();
 	virtual void Relocate(void* dst)
 	{
@@ -335,7 +366,11 @@ u32 blockno=0;
 
 extern "C" void no_update();
 extern "C" void intc_sched();
+#ifdef TARGET_PANDORY
+extern "C" void intc_sched_fast();
+#endif
 extern "C" void ngen_blockcheckfail();
+extern "C" void ngen_blockcheck();
 
 
 extern "C" void ngen_LinkBlock_Generic_stub();
@@ -349,6 +384,121 @@ void (*ngen_FailedToFindBlock)()=&ngen_FailedToFindBlock_;  // in asm
 
 map<shilop,ConditionCode> ccmap;
 map<shilop,ConditionCode> ccnmap;
+
+#ifdef TARGET_PANDORY
+static bool ptr_survives(const shil_opcode* op);
+
+void DynaRBI::StorePins()
+{
+	for (size_t i=0;i<pins.size();i++)
+		if (pins[i].store)
+		{
+			if (pins[i].fpr) reg.Writeback_FPU(pins[i].reg,(eFSReg)pins[i].host);
+			else reg.Writeback(pins[i].reg,(eReg)pins[i].host);
+		}
+}
+
+/*
+	A block that jumps back to its own start: registers stay loaded from one round to the next, and are stored on the
+	ways out only. The scheduler is called by the normal start of the block, so everything is stored for that as well.
+	To be called after the registers were allocated.
+*/
+static void loop_prepare(DynaRBI* block,bool force_checks)
+{
+	block->pins.clear();
+	block->loop=block->idle=false;
+	if (!(popt.rec&REC_LOOP) || force_checks || block->fused!=2 || block->t_live_branch || block->BranchBlock!=block->addr)
+		return;
+
+	typedef arm_reg_alloc::RegSpan Span;
+	const u32 last=block->oplist.size()-1;
+	bool vector_reg[sh4_reg_count]={false};
+	bool written[sh4_reg_count]={false};
+	bool carried=false,quiet=true;
+
+	for (size_t i=0;i<=last;i++)
+	{
+		const shil_opcode* op=&block->oplist[i];
+		if (op->op==shop_ifb || op->op==shop_sync_sr || op->op==shop_sync_fpscr) return;
+		if (op->op!=shop_readm && (op->op==shop_writem || !ptr_survives(op))) quiet=false;
+		if (op->op==shop_readm && op->rs1.is_imm() && !ptr_survives(op)) quiet=false;
+
+		const shil_param* p[5]={ &op->rs1,&op->rs2,&op->rs3,&op->rd,&op->rd2 };
+		for (int n=0;n<5;n++)
+			if (p[n]->is_reg())
+				for (u32 k=0;k<p[n]->count();k++)
+					if (p[n]->count()>1) vector_reg[p[n]->_reg+k]=true;
+	}
+	//is a value handed on from one round to the next? (written, but read before that)
+	{
+		bool before[sh4_reg_count]={false};
+		for (size_t i=0;i<=last;i++)
+		{
+			const shil_opcode* op=&block->oplist[i];
+			const shil_param* p[5]={ &op->rs1,&op->rs2,&op->rs3,&op->rd,&op->rd2 };
+			for (int n=0;n<5;n++)
+				if (p[n]->is_reg())
+					for (u32 k=0;k<p[n]->count();k++)
+					{
+						const u32 rx=p[n]->_reg+k;
+						if (n<3) { if (!written[rx]) before[rx]=true; }
+						else { written[rx]=true; carried|=before[rx]; }
+					}
+		}
+	}
+	block->loop=true;
+	block->idle=quiet && !carried && (popt.rec&REC_IDLE);
+
+	vector<Span*>& spans=reg.all_spans;
+	for (int fpr=0;fpr<2;fpr++)
+	{
+		//enough registers for one each?
+		u32 regs=0;
+		vector<int> host(sh4_reg_count,-1);
+		if (!fpr)
+		{
+			for (size_t i=0;i<spans.size();i++)
+				if (!spans[i]->fpr && host[spans[i]->regstart]<0) host[spans[i]->regstart]=regs++;
+			if (regs<=5)
+				for (size_t i=0;i<spans.size();i++)
+					if (!spans[i]->fpr) spans[i]->nreg=alloc_regs[host[spans[i]->regstart]];
+		}
+
+		for (u32 g=0;g<sh4_reg_count;g++)
+		{
+			//all of its spans in one host register nobody else uses?
+			vector<Span*> own;
+			for (size_t i=0;i<spans.size();i++)
+				if (spans[i]->regstart==g && spans[i]->fpr==(fpr!=0)) own.push_back(spans[i]);
+			if (own.empty() || vector_reg[g] || g==reg_pc_dyn) continue;
+			bool ok=true,store=false;
+			Span* first=own[0];
+			for (size_t i=0;i<own.size();i++)
+			{
+				ok&=own[i]->nreg==own[0]->nreg && own[i]->nregf==own[0]->nregf && !own[i]->aliased;
+				store|=own[i]->NeedsWB();
+				if (own[i]->accesses[0].pos<first->accesses[0].pos) first=own[i];
+			}
+			for (size_t i=0;i<spans.size();i++)
+				if (spans[i]->regstart!=g && spans[i]->fpr==(fpr!=0) && spans[i]->nreg==own[0]->nreg && spans[i]->nregf==own[0]->nregf) ok=false;
+			if (!ok) continue;
+
+			DynaRBI::Pin pin;
+			pin.reg=g;
+			pin.fpr=fpr;
+			pin.host=fpr?(u32)own[0]->nregf:(u32)own[0]->nreg;
+			pin.load=first->NeedsPL();
+			pin.store=store && g!=reg_sr_T;       //(T is known at the end)
+			block->pins.push_back(pin);
+			//one for the whole block
+			for (size_t i=1;i<own.size();i++) spans.erase(std::find(spans.begin(),spans.end(),own[i]));
+			own[0]->start=0;
+			own[0]->end=last;
+			own[0]->preload=own[0]->writeback=false;
+		}
+	}
+}
+#endif
 
 u32 DynaRBI::Relink()
 {
@@ -364,7 +514,7 @@ u32 DynaRBI::Relink()
 		//quick opt here:
 		//peek into reg alloc, store actuall sr_T register to relink_data
 		bool last_op_sets_flags=!has_jcond && oplist.size() > 0 && 
-			oplist[oplist.size()-1].rd._reg==reg_sr_T && ccmap.count(oplist[oplist.size()-1].op);
+			(fused || oplist[oplist.size()-1].rd._reg==reg_sr_T) && ccmap.count(oplist[oplist.size()-1].op);
 
 		ConditionCode CC=CC_EQ;
 
@@ -390,11 +540,82 @@ u32 DynaRBI::Relink()
 			CMP(r4,(BlockType&1));
 		}
 
+#ifdef TARGET_PANDORY
+		if (loop)
+		{
+			//the next round, unless it is time for the scheduler or the block was dropped
+			u32* over=(u32*)emit_ptr;
+			emit_ptr+=1;
+			if (pBranchBlock==this && idle)
+			{
+				//nothing changes until the scheduler has run
+				MOVW(rfp_r9,0);
+				NOP(); NOP();
+			}
+			else if (pBranchBlock==this)
+			{
+#ifdef REC_TEST
+				if (settings.profile.run_counts)
+				{
+					MOV32(r1,(u32)&loops);
+					LDR(r0,r1);
+					ADD(r0,r0,1);
+					STR(r0,r1);
+				}
+#endif
+				SUB(rfp_r9,rfp_r9,loop_cyc,true,CC_AL);
+				JUMP(loop_code,CC_GT);
+				ADD(rfp_r9,rfp_r9,loop_cyc);
+			}
+			else
+			{
+				NOP(); NOP(); NOP();
+			}
+#ifdef REC_TEST
+			if (settings.profile.run_counts && (pBranchBlock!=this || idle)) { NOP(); NOP(); NOP(); NOP(); NOP(); }
+#endif
+			StorePins();
+			if (pBranchBlock)
+				JUMP((u32)pBranchBlock->code);
+			else
+				CALL((u32)ngen_LinkBlock_cond_Branch_stub);
+			u32* here=(u32*)emit_ptr;
+			emit_ptr=over;
+			JUMP((u32)here,(ConditionCode)(CC^1));
+			emit_ptr=here;
+			StorePins();
+		}
+		else
+		//T is known on both ways: the branch is taken if it is BlockType&1
+		if (fused==2 && t_live_branch)
+		{
+			u32* over=(u32*)emit_ptr;
+			emit_ptr+=1;
+			MOVW(r0,BlockType&1);
+			StoreSh4Reg_mem(r0,reg_sr_T);
+			if (pBranchBlock)
+				JUMP((u32)pBranchBlock->code);
+			else
+				CALL((u32)ngen_LinkBlock_cond_Branch_stub);
+			u32* here=(u32*)emit_ptr;
+			emit_ptr=over;
+			JUMP((u32)here,(ConditionCode)(CC^1));
+			emit_ptr=here;
+		}
+		else
+#endif
 		if (pBranchBlock)
 			JUMP((u32)pBranchBlock->code,CC);
 		else
 			CALL((u32)ngen_LinkBlock_cond_Branch_stub,CC);
 
+#ifdef TARGET_PANDORY
+		if (fused==2 && t_live_next)
+		{
+			MOVW(r0,!(BlockType&1));
+			StoreSh4Reg_mem(r0,reg_sr_T);
+		}
+#endif
 		if (pNextBlock)
 			JUMP((u32)pNextBlock->code);
 		else
@@ -535,6 +756,14 @@ void ngen_Unary(shil_opcode* op, UnaryOP unop)
 	unop(reg.mapg(op->rd),reg.mapg(op->rs1));
 }
 
+//a constant in as few instructions as possible
+static void LoadImm(eReg rd,u32 v)
+{
+	if (is_i8r4(v)) MOV(rd,(s32)v);
+	else if (is_i8r4(~v)) MVN(rd,(s32)~v);
+	else MOV32(rd,v);
+}
+
 void ngen_Binary(shil_opcode* op, BinaryOP dtop,BinaryOPImm dtopimm, bool has_imm=true)
 {
 	verify(reg.mapg(op->rd)!=r0 && reg.mapg(op->rs1)!=r0);
@@ -547,9 +776,25 @@ void ngen_Binary(shil_opcode* op, BinaryOP dtop,BinaryOPImm dtopimm, bool has_im
 			dtopimm(reg.mapg(op->rd), reg.mapg(op->rs1), op->rs2._imm, CC_AL);
 			return;
 		}
+		else if ((op->op==shop_add || op->op==shop_sub) && is_i8r4(0-op->rs2._imm))
+		{
+			//the negative number the other way round
+			(op->op==shop_add?(BinaryOPImm*)SUB:(BinaryOPImm*)ADD)(reg.mapg(op->rd), reg.mapg(op->rs1), 0-op->rs2._imm, CC_AL);
+			return;
+		}
+		else if (op->op==shop_and && is_i8r4(~op->rs2._imm))
+		{
+			BIC(reg.mapg(op->rd), reg.mapg(op->rs1), ~op->rs2._imm);
+			return;
+		}
+		else if (op->op==shop_and && op->rs2._imm==0xFFFF)
+		{
+			UXTH(reg.mapg(op->rd), reg.mapg(op->rs1));
+			return;
+		}
 		else
 		{
-			MOV32(rs2,(u32)op->rs2._imm);
+			LoadImm(rs2,(u32)op->rs2._imm);
 		}
 	}
 	else if (op->rs2.is_r32i())  // **FIXME** Correct?
@@ -714,6 +959,7 @@ void ngen_CC_Finish(shil_opcode* op)
 }
 
 void* _vmem_read_const(u32 addr,bool& ismem,u32 sz);
+void* _vmem_write_const(u32 addr,bool& ismem,u32 sz);
 void* _vmem_page_info(u32 addr,bool& ismem,u32 sz,u32& page_sz, bool rw);
 
 
@@ -879,8 +1125,23 @@ void vmem_slowpath(eReg raddr, eReg rt, eFSReg ft, eFDReg fd, mem_op_type optp, 
 	}
 }
 
+#ifdef TARGET_PANDORY
+static bool mem_make_stub(u32* pc,const u32* regs);
+#endif
+
 u32* ngen_readm_fail_v2(u32* ptrv,u32* regs,u32 fault_addr)
 {
+#ifdef TARGET_PANDORY
+	if (popt.rec&REC_MEM)
+	{
+		if (!mem_make_stub(ptrv,regs))
+		{
+			printf("fault at %08X, address %08X: not a memory access of the program\n",(u32)ptrv,fault_addr);
+			die("memory fault in translated code");
+		}
+		return ptrv;
+	}
+#endif
 	arm_mem_op* ptr=(arm_mem_op*)ptrv;
 
 	verify(sizeof(*ptr)==4);
@@ -1057,9 +1318,13 @@ eReg GenMemAddr(shil_opcode* op,eReg raddr=r0)
 		{
 			ADD(raddr,reg.mapg(op->rs1),op->rs3._imm);
 		}
+		else if (is_i8r4(0-op->rs3._imm))
+		{
+			SUB(raddr,reg.mapg(op->rs1),0-op->rs3._imm);
+		}
 		else 
 		{
-			MOV32(r1,op->rs3._imm);
+			LoadImm(r1,op->rs3._imm);
 			ADD(raddr,reg.mapg(op->rs1),r1);
 		}
 	}
@@ -1080,6 +1345,378 @@ eReg GenMemAddr(shil_opcode* op,eReg raddr=r0)
 	return raddr;
 }
 
+#ifdef TARGET_PANDORY
+/*
+	Memory accesses, one instruction each at best (REC_MEM)
+
+	The host address for a guest register that is used as a pointer is kept in r3, r12 or lr. Accesses with offsets,
+	and after the pointer has moved by a constant, use the same one: "mov.l r8,@-r15 / mov.l r9,@-r15..." or the fields
+	of a structure. Anything that calls a routine forgets them.
+
+	An access to something that is not memory faults. Where the block did that is in its list of sites; the fault
+	handler makes a small routine for it and puts a branch there. Such a place always does the same kind of thing,
+	so the store queues come first in it.
+*/
+#define STUB_SIZE (512*1024)          //at the end of the code cache
+static u32 stub_used;
+static bool stub_restart;             //the code cache was emptied: start over with the next block
+bool ngen_want_clear;
+
+//sq: may point to a store queue, only good for writes to lo..lo+31 (from the register's value when it was made)
+static struct { Sh4RegType reg; s32 delta; u32 age; bool sq; s32 lo; } ptr_slot[3];
+static const eReg ptr_host[3]={ r3,r12,r14 };
+static u32 ptr_age;
+//guest registers that pointed to a store queue, by block address
+static std::map<u32,u32> sq_regs;
+static u32 block_sq_regs;
+
+static void ptr_forget()
+{
+	for (int i=0;i<3;i++) ptr_slot[i].reg=NoReg;
+}
+
+static void ptr_forget(const shil_param& rd)
+{
+	if (!rd.is_reg()) return;
+	for (int i=0;i<3;i++)
+		if (ptr_slot[i].reg>=rd._reg && ptr_slot[i].reg<rd._reg+rd.count()) ptr_slot[i].reg=NoReg;
+}
+
+//translated without a call and without r3, r12, lr?
+static bool ptr_survives(const shil_opcode* op)
+{
+	switch(op->op)
+	{
+	case shop_mov32: case shop_mov64: case shop_jdyn: case shop_jcond:
+	case shop_neg: case shop_not: case shop_shl: case shop_shr: case shop_sar: case shop_and: case shop_or: case shop_xor:
+	case shop_add: case shop_sub: case shop_ror: case shop_adc: case shop_rocr: case shop_rocl: case shop_sbc: case shop_shld: case shop_shad:
+	case shop_test: case shop_seteq: case shop_setge: case shop_setgt: case shop_setae: case shop_setab: case shop_setpeq:
+	case shop_mul_u16: case shop_mul_s16: case shop_mul_i32: case shop_mul_u64: case shop_mul_s64: case shop_ext_s8: case shop_ext_s16:
+	case shop_fadd: case shop_fsub: case shop_fmul: case shop_fdiv: case shop_fabs: case shop_fneg: case shop_fsqrt: case shop_fmac:
+	case shop_fsrra: case shop_fsetgt: case shop_fseteq: case shop_fsca: case shop_fipr: case shop_ftrv: case shop_frswap:
+	case shop_cvt_f2i_t: case shop_cvt_i2f_n: case shop_cvt_i2f_z:
+		return true;
+	case shop_readm: case shop_writem:
+		{
+			if (!op->rs1.is_imm()) return true;
+			bool ismem=false;
+			const u32 sz=min(4u,op->flags&0x7f);
+			op->op==shop_readm?_vmem_read_const(op->rs1._imm,ismem,sz):_vmem_write_const(op->rs1._imm,ismem,sz);
+			return ismem;
+		}
+	default:
+		return false;
+	}
+}
+
+//moves a register by a constant?
+static bool ptr_moves(const shil_opcode* op,s32& by)
+{
+	if ((op->op!=shop_add && op->op!=shop_sub) || !op->rs2.is_imm() || !op->rs1.is_reg() || op->rs1._reg!=op->rd._reg)
+		return false;
+	by=op->op==shop_add?op->rs2._imm:0-op->rs2._imm;
+	return true;
+}
+
+//after each opcode
+static void ptr_after(const shil_opcode* op)
+{
+	if (!ptr_survives(op)) { ptr_forget(); return; }
+	s32 by;
+	if (ptr_moves(op,by))
+	{
+		for (int i=0;i<3;i++)
+			if (ptr_slot[i].reg==op->rd._reg)
+			{
+				ptr_slot[i].delta+=by;
+				if (abs(ptr_slot[i].delta)>4000) ptr_slot[i].reg=NoReg;
+			}
+		return;
+	}
+	ptr_forget(op->rd);
+	ptr_forget(op->rd2);
+}
+
+static bool mem_offs_fits(mem_op_type tp,bool read,s32 offs)
+{
+	if (tp==SZ_32F || tp==SZ_64F) return offs>=-1020 && offs<=1020 && !(offs&3);
+	if (tp==SZ_16 || (tp==SZ_8 && read)) return offs>=-255 && offs<=255;
+	return offs>=-4095 && offs<=4095;
+}
+
+//will the pointer be of use again?
+static bool ptr_used_later(RuntimeBlockInfo* block,const shil_opcode* op,Sh4RegType want)
+{
+	const shil_opcode* end=&block->oplist[0]+block->oplist.size();
+	if ((op->op==shop_readm) && op->rd.is_reg() && want>=op->rd._reg && want<op->rd._reg+op->rd.count()) return false;
+	for (op++;op<end;op++)
+	{
+		if ((op->op==shop_readm || op->op==shop_writem) && op->rs1.is_reg() && op->rs1._reg==want && !op->rs3.is_reg())
+			return true;
+		s32 by;
+		if (!ptr_survives(op)) return false;
+		if (ptr_moves(op,by)) continue;
+		if ((op->rd.is_reg() && want>=op->rd._reg && want<op->rd._reg+op->rd.count()) || (op->rd2.is_reg() && want>=op->rd2._reg && want<op->rd2._reg+op->rd2.count()))
+			return false;
+	}
+	return false;
+}
+
+/*
+	A pointer to a store queue: the writes that will use it, from op on, as long as they stay within 32 bytes.
+	Gives the first offset and the size of that range.
+*/
+static bool ptr_sq_range(RuntimeBlockInfo* block,const shil_opcode* op,Sh4RegType want,s32& lo,s32& size)
+{
+	const shil_opcode* end=&block->oplist[0]+block->oplist.size();
+	s32 at=0,hi=0;
+	bool any=false;
+	for (;op<end;op++)
+	{
+		s32 by;
+		if (op->rs1.is_reg() && op->rs1._reg==want && (op->op==shop_readm || op->op==shop_writem) && !op->rs3.is_reg())
+		{
+			const s32 sz=op->flags&0x7f,from=at+(op->rs3.is_imm()?(s32)op->rs3._imm:0);
+			if (op->op==shop_readm || sz<4) break;
+			const s32 nlo=any?min(lo,from):from,nhi=any?max(hi,from+sz):from+sz;
+			if (nhi-nlo>32) break;
+			lo=nlo; hi=nhi; any=true;
+		}
+		if (!ptr_survives(op)) break;
+		if (ptr_moves(op,by)) { if (op->rd._reg==want) at+=by; continue; }
+		if ((op->rd.is_reg() && want>=op->rd._reg && want<op->rd._reg+op->rd.count()) || (op->rd2.is_reg() && want>=op->rd2._reg && want<op->rd2._reg+op->rd2.count()))
+			break;
+	}
+	size=hi-lo;
+	return any && size>8 && !(lo&3) && lo>=-256 && lo<=256;
+}
+
+//host=address of the guest register rg, which may be in a store queue
+static void ptr_make_sq(eReg host,eReg rg,s32 lo,s32 size)
+{
+	eReg first=rg;
+	if (lo>0) ADD(r1,rg,lo); else if (lo<0) SUB(r1,rg,-lo);
+	if (lo) first=r1;
+	LSR(r0,first,26);
+	CMP(r0,0x38);
+	//in one piece? (the second queue is followed by the first) if not, it will fault
+	if (size==32)
+		TST(first,0x1Fu,CC_EQ);
+	else
+	{
+		ADD(r0,first,size-1,CC_EQ);
+		EOR(r0,r0,first,CC_EQ);
+		TST(r0,0x40u,CC_EQ);
+	}
+	AND(host,first,0x3F,CC_EQ);
+	BIC(host,rg,0xE0000000,CC_NE);
+	ADD(host,host,r8);
+	verify(is_i8r4(lo-rcb_noffs(sq_both)));
+	SUB(host,host,lo-rcb_noffs(sq_both),CC_EQ);
+}
+
+//the instruction itself: rt is the number of the core, single or double register
+static u32 mem_ins(mem_op_type tp,bool read,u32 rt,eReg base,s32 offs)
+{
+	const u32 up=offs>=0?1<<23:0,o=abs(offs);
+	const u32 i=0xE1000000 | up | base<<16;
+	switch(tp)
+	{
+	case SZ_8:
+		if (read) return i | 0x005000D0 | rt<<12 | (o&0xF0)<<4 | (o&15);
+		return 0xE5400000 | up | base<<16 | rt<<12 | o;
+	case SZ_16: return i | (read?0x005000F0:0x004000B0) | rt<<12 | (o&0xF0)<<4 | (o&15);
+	case SZ_32I: return (read?0xE5100000:0xE5000000) | up | base<<16 | rt<<12 | o;
+	case SZ_32F: return (read?0xED100A00:0xED000A00) | up | base<<16 | (rt>>1)<<12 | (rt&1)<<22 | o/4;
+	default: return (read?0xED100B00:0xED000B00) | up | base<<16 | (rt&15)<<12 | (rt>>4)<<22 | o/4;
+	}
+}
+
+static void mem_access(RuntimeBlockInfo* block,shil_opcode* op,mem_op_type tp,bool read)
+{
+	const shil_param& data=read?op->rd:op->rs2;
+	const u32 rt=tp<=SZ_32I?(u32)reg.mapg(data):tp==SZ_32F?(u32)reg.mapfs(data):0;      //64F: d0
+
+	if (tp==SZ_64F && !read)
+		VLDR(d0,r8,op->rs2.reg_nofs()/4);
+
+	MemSite site;
+	site.kind=tp | (read?8:0);
+	site.rt=rt;
+	site.offs=0;
+	site.guest=255;
+	const eReg rg=reg.mapg(op->rs1);
+	const s32 offs=op->rs3.is_imm()?(s32)op->rs3._imm:0;
+
+	eReg base=r1;
+	s32 at=0;
+	bool indexed=false;       //[r1,r8]
+
+	int slot=-1;
+	if (!op->rs3.is_reg())
+	{
+		for (int i=0;i<3;i++)
+			if (ptr_slot[i].reg==op->rs1._reg)
+			{
+				const s32 o=offs+ptr_slot[i].delta;
+				if (mem_offs_fits(tp,read,o) && (!ptr_slot[i].sq || (!read && tp>=SZ_32I && o>=ptr_slot[i].lo && o+(tp==SZ_64F?8:4)<=ptr_slot[i].lo+32))) slot=i;
+				else ptr_slot[i].reg=NoReg;
+			}
+		if (slot<0 && mem_offs_fits(tp,read,offs) && (offs!=0 || tp>=SZ_32F || ptr_used_later(block,op,op->rs1._reg)))
+		{
+			slot=0;
+			for (int i=1;i<3;i++)
+				if (ptr_slot[slot].reg!=NoReg && (ptr_slot[i].reg==NoReg || ptr_slot[i].age<ptr_slot[slot].age)) slot=i;
+			s32 lo,size;
+			ptr_slot[slot].sq=op->rs1._reg<16 && (block_sq_regs>>op->rs1._reg&1) && ptr_sq_range(block,op,op->rs1._reg,lo,size);
+			if (ptr_slot[slot].sq)
+			{
+				ptr_make_sq(ptr_host[slot],rg,lo,size);
+				ptr_slot[slot].lo=lo;
+			}
+			else
+			{
+				BIC(ptr_host[slot],rg,0xE0000000);
+				ADD(ptr_host[slot],ptr_host[slot],r8);
+			}
+			ptr_slot[slot].reg=op->rs1._reg;
+			ptr_slot[slot].delta=0;
+		}
+	}
+
+	if (slot>=0)
+	{
+		ptr_slot[slot].age=++ptr_age;
+		base=ptr_host[slot];
+		at=offs+ptr_slot[slot].delta;
+		site.ra=rg;
+		site.offs=offs;
+		if (op->rs1._reg<16) site.guest=op->rs1._reg;
+	}
+	else
+	{
+		const eReg raddr=GenMemAddr(op);
+		site.ra=raddr;
+		BIC(r1,raddr,0xE0000000);
+		if (tp>=SZ_32F) ADD(r1,r1,r8);
+		else indexed=true;
+	}
+
+	site.code=((u8*)EMIT_GET_PTR()-(u8*)block->code)/4;
+	((DynaRBI*)block)->sites.push_back(site);
+
+	if (!indexed) emit_Write32(mem_ins(tp,read,rt,base,at));
+	else if (tp==SZ_8) read?LDRSB((eReg)rt,r1,r8,true):STRB((eReg)rt,r1,r8,Offset,true);
+	else if (tp==SZ_16) read?LDRSH((eReg)rt,r1,r8,true):STRH((eReg)rt,r1,r8,true);
+	else read?LDR((eReg)rt,r1,r8,Offset,true):STR((eReg)rt,r1,r8,Offset,true);
+
+	if (tp==SZ_64F && read)
+		VSTR(d0,r8,op->rd.reg_nofs()/4);
+}
+
+//fault handler: the instruction at pc wanted something that is not memory
+static bool mem_make_stub(u32* pc,const u32* regs)
+{
+	RuntimeBlockInfo* again=0;
+	RuntimeBlockInfo* block=bm_GetBlock((void*)pc);
+	const bool valid=block!=0;
+	if (!block)
+		block=bm_GetStaleBlock((void*)pc);       //it was dropped and finishes its last run
+	if (!block) return false;
+
+	const vector<MemSite>& sites=((DynaRBI*)block)->sites;
+	const u32 at=((u8*)pc-(u8*)block->code)/4;
+	size_t lo=0,hi=sites.size();
+	while (lo<hi) { size_t m=(lo+hi)/2; if (sites[m].code<at) lo=m+1; else hi=m; }
+	if (lo==sites.size() || sites[lo].code!=at) return false;
+	const MemSite s=sites[lo];
+	if (((DynaRBI*)block)->idle)
+	{
+		//not memory: the value may change by itself
+		((DynaRBI*)block)->idle=false;
+		block->Relink();
+	}
+
+	const mem_op_type tp=(mem_op_type)(s.kind&7);
+	const bool read=s.kind&8;
+	const eReg ra=(eReg)s.ra,rt=(eReg)s.rt;
+
+	if (s.guest<16 && !read && tp>=SZ_32I && (regs[ra]+s.offs)>>26==0x38 && !(sq_regs[block->addr]>>s.guest&1))
+	{
+		//next time with ptr_make_sq
+		sq_regs[block->addr]|=1<<s.guest;
+		if (valid) again=block;
+	}
+
+	verify(emit_ptr==0);
+	verify(stub_used+128<=STUB_SIZE);
+	u32* stub=(u32*)&CodeCache[CODE_SIZE-STUB_SIZE+stub_used];
+	emit_ptr=stub;
+
+	if (s.offs>=0) ADD(r0,ra,(s32)s.offs&0xFF);
+	else SUB(r0,ra,-s.offs&0xFF);
+	if (abs(s.offs)&0xF00)
+	{
+		if (s.offs>=0) ADD(r0,r0,s.offs&0xF00);
+		else SUB(r0,r0,-s.offs&0xF00);
+	}
+	if (abs(s.offs)&0xF000)
+	{
+		if (s.offs>=0) ADD(r0,r0,s.offs&0xF000);
+		else SUB(r0,r0,-s.offs&0xF000);
+	}
+
+	if (!read && tp>=SZ_32I)
+	{
+		//a store queue
+		verify(tp==SZ_32I || rcb_noffs(sq_both)>=-1020);
+		LSR(r1,r0,26);
+		CMP(r1,0x38);
+		AND(r1,r0,0x3F,CC_EQ);
+		ADD(r1,r1,r8,CC_EQ);
+		emit_Write32((mem_ins(tp,false,s.rt,r1,rcb_noffs(sq_both))&0x0FFFFFFF) | CC_EQ<<28);
+		JUMP((unat)(pc+1),CC_EQ);
+	}
+
+	const u32 keep=1<<2 | 1<<3 | 1<<12 | 1<<14;
+	PUSH(keep);
+	if (!read)
+	{
+		if (tp==SZ_8) UXTB(r1,rt);
+		else if (tp==SZ_16) UXTH(r1,rt);
+		else if (tp==SZ_32I) MOV(r1,rt);
+		else if (tp==SZ_32F) VMOV(r1,(eFSReg)s.rt);
+		else VMOV(r2,r3,d0);
+	}
+	static const unat funcs[2][5]=
+	{
+		{ (unat)_vmem_WriteMem8,(unat)_vmem_WriteMem16,(unat)_vmem_WriteMem32,(unat)_vmem_WriteMem32,(unat)_vmem_WriteMem64 },
+		{ (unat)_vmem_ReadMem8SX32,(unat)_vmem_ReadMem16SX32,(unat)_vmem_ReadMem32,(unat)_vmem_ReadMem32,(unat)_vmem_ReadMem64 },
+	};
+	CALL(funcs[read][tp]);
+	if (read)
+	{
+		if (tp<=SZ_32I) MOV(rt,r0);
+		else if (tp==SZ_32F) VMOV((eFSReg)s.rt,r0);
+		else VMOV(d0,r0,r1);
+	}
+	POP(keep);
+	JUMP((unat)(pc+1));
+
+	stub_used+=(u8*)emit_ptr-(u8*)stub;
+	if (stub_used>STUB_SIZE/2) ngen_want_clear=true;
+	CacheFlush((void*)stub,(void*)emit_ptr);
+
+	emit_ptr=pc;
+	JUMP((unat)stub);
+	CacheFlush((void*)pc,(void*)emit_ptr);
+	emit_ptr=0;
+
+	if (again) bm_Discard(again);
+	return true;
+}
+#endif
+
 void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging, bool optimise)
 {
 	switch(op->op)
@@ -1087,6 +1724,13 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 		case shop_readm:
 		{
 			mem_op_type optp=memop_type(op);
+#ifdef TARGET_PANDORY
+			if ((popt.rec&REC_MEM) && _nvmem_enabled() && !op->rs1.is_imm())
+			{
+				mem_access(block,op,optp,true);
+				break;
+			}
+#endif
 			if (op->rs1.is_imm())
 			{
 				bool isram=false;
@@ -1100,7 +1744,6 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 					{
 					case SZ_8:
 						{
-							verify(false);
 							MOV32(r0,(u32)ptr);
 							LDRB(reg.mapg(op->rd),r0);
 							SXTB(reg.mapg(op->rd),reg.mapg(op->rd));
@@ -1254,6 +1897,42 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 		case shop_writem:
 		{
 			mem_op_type optp=memop_type(op);
+#ifdef TARGET_PANDORY
+			if ((popt.rec&REC_MEM) && _nvmem_enabled() && !op->rs1.is_imm())
+			{
+				mem_access(block,op,optp,false);
+				break;
+			}
+#endif
+
+			if (op->rs1.is_imm())
+			{
+				//a fixed address
+				bool ismem=false;
+				void* ptr=_vmem_write_const(op->rs1._imm,ismem,memop_bytes(optp));
+				verify(optp!=SZ_64F);
+				if (ismem)
+				{
+					MOV32(r0,(u32)ptr);
+					switch(optp)
+					{
+					case SZ_8: STRB(reg.mapg(op->rs2),r0); break;
+					case SZ_16: STRH(reg.mapg(op->rs2),r0,0); break;
+					case SZ_32I: STR(reg.mapg(op->rs2),r0); break;
+					default: VSTR(reg.mapfs(op->rs2),r0,0); break;
+					}
+				}
+				else
+				{
+					MOV32(r0,op->rs1._imm);
+					if (optp==SZ_8) UXTB(r1,reg.mapg(op->rs2));
+					else if (optp==SZ_16) UXTH(r1,reg.mapg(op->rs2));
+					else if (optp==SZ_32I) MOV(r1,reg.mapg(op->rs2));
+					else VMOV(r1,reg.mapfs(op->rs2));
+					CALL((u32)ptr);
+				}
+				break;
+			}
 
 			eReg raddr=GenMemAddr(op);
 			
@@ -1372,7 +2051,7 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 				{
 					if (op->rd.is_r32i())
 					{
-						MOV32(reg.mapg(op->rd),op->rs1._imm);
+						LoadImm(reg.mapg(op->rd),op->rs1._imm);
 					}
 					else
 					{
@@ -1598,19 +2277,37 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 		case shop_setae:
 		case shop_setab:
 		{
-			verify(op->rd._reg!=op->rs1._reg);
-			verify(op->rs2.is_imm() || op->rd._reg!=op->rs2._reg);
-
-			//rd is always NOT a source !
-			MOVW(reg.mapg(op->rd),0);
+#ifdef TARGET_PANDORY
+			//compared with 0 right after it was calculated? the calculation can set the flags
+			const bool zero=(op->op==shop_seteq && op->rs2.is_imm() && op->rs2._imm==0) ||
+				(op->op==shop_test && op->rs2.is_reg() && op->rs2._reg==op->rs1._reg);
+			if (zero && (popt.rec&REC_FUSE) && op!=&block->oplist[0] && (op[-1].op==shop_sub || op[-1].op==shop_add || op[-1].op==shop_and) &&
+				op[-1].rd._reg==op->rs1._reg)
+			{
+				u32& w=((u32*)EMIT_GET_PTR())[-1];
+				const u32 dp=w>>21&15;             //sub, add, and (cond always, second operand without a register shift)
+				if (w>>28==14 && (w>>26&3)==0 && ((w>>25&1) || !(w&0x10)) && (dp==2 || dp==4 || dp==0) && (w>>12&15)==(u32)reg.mapg(op->rs1))
+				{
+					w|=1<<20;
+					if (!op->rd.is_null())
+					{
+						MOVW(reg.mapg(op->rd),0);
+						MOVW(reg.mapg(op->rd),1,CC_EQ);
+					}
+					break;
+				}
+			}
+#endif
 
 			eReg rs2=r0;
-			bool is_imm=false;
+			bool is_imm=false,is_neg=false;
 
 			if (op->rs2.is_imm())
 			{
-				if (!is_i8r4(op->rs2._imm))
-					MOV32(rs2,(u32)op->rs2._imm);
+				if (!is_i8r4(op->rs2._imm) && op->op!=shop_test && is_i8r4(0-op->rs2._imm))
+					is_neg=true;           //cmn: the same flags for -1, -2...
+				else if (!is_i8r4(op->rs2._imm))
+					LoadImm(rs2,(u32)op->rs2._imm);
 				else
 					is_imm=true;
 			}
@@ -1633,15 +2330,25 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 			}
 			else
 			{
-				if (is_imm)
+				if (is_neg)
+				{
+					u32 i=0xE3700000 | reg.mapg(op->rs1)<<16 | ARMImmid8r4(0-op->rs2._imm);
+					emit_Write32(i);
+				}
+				else if (is_imm)
 					CMP(reg.mapg(op->rs1),op->rs2._imm);
 				else
 					CMP(reg.mapg(op->rs1),rs2);
 			}
 
 
+			//only the branch wants it: no result (see optimise.cpp)
+			if (op->rd.is_null())
+				break;
+
 			eCC opcls2[]={CC_EQ,CC_EQ,CC_GE,CC_GT,CC_HS,CC_HI };
 
+		    MOVW(reg.mapg(op->rd),0);       //(leaves the flags alone)
 		    MOVW(reg.mapg(op->rd),1,opcls2[op->op-shop_test]);
 		    break;
         }
@@ -1846,10 +2553,12 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 #if 1
 			{
 				//this is aparently much faster (tested on A9)
-				MOVW(reg.mapg(op->rd),0);
 				VCMP_F32(reg.mapfs(op->rs1),reg.mapfs(op->rs2));
 
 				VMRS(R15);
+				if (op->rd.is_null())
+					break;
+				MOVW(reg.mapg(op->rd),0);
 				if (op->op==shop_fsetgt)
 				{
 					MOVW(reg.mapg(op->rd),1,CC_GT);
@@ -2118,10 +2827,33 @@ void ngen_Compile(RuntimeBlockInfo* block,bool force_checks, bool reset, bool st
 		SUB(r1,r1,1);
 		STR(r1,r0);
 	}
+#ifdef TARGET_PANDORY
+	DynaRBI* const blk=(DynaRBI*)block;
+	loop_prepare(blk,force_checks);
+	for (size_t i=0;i<blk->pins.size();i++)
+		if (blk->pins[i].load)
+		{
+			if (blk->pins[i].fpr) reg.Preload_FPU(blk->pins[i].reg,(eFSReg)blk->pins[i].host);
+			else reg.Preload(blk->pins[i].reg,(eReg)blk->pins[i].host);
+		}
+	if (!blk->loop)
+#endif
 	//pre-load the first reg alloc operations, for better efficiency ..
 	reg.OpBegin(&block->oplist[0],0);
 
 	//scheduler
+#ifdef TARGET_PANDORY
+	if (force_checks && popt.page_smc && block->source.size())
+	{
+		//all of the code, by a routine (r0-r4, r12 and lr are free here)
+		MOV32(r0,block->addr);
+		MOV32(r1,(u32)GetMemPtr(block->addr&~3,4));
+		MOV32(r2,(u32)&block->source[0]);
+		MOV32(r3,block->source.size());
+		CALL((u32)ngen_blockcheck);
+	}
+	else
+#endif
 	if (force_checks)
 	{
 		MOV32(r0,block->addr);
@@ -2145,7 +2877,32 @@ void ngen_Compile(RuntimeBlockInfo* block,bool force_checks, bool reset, bool st
 #else
 	SUB(rfp_r9,rfp_r9,cyc,true,CC_AL);
 #endif
+#ifdef TARGET_PANDORY
+	CALL((popt.rec&REC_SCHED)?(u32)intc_sched_fast:(u32)intc_sched, CC_LE);
+	if (blk->loop)
+	{
+		blk->loop_cyc=cyc;
+		blk->loop_code=(u32)EMIT_GET_PTR();
+#ifdef REC_TEST
+		blk->loop_head=((u8*)EMIT_GET_PTR()-blk_start)/4;
+		blk->loop_stores=0;
+		for (size_t i=0;i<blk->pins.size();i++) blk->loop_stores+=blk->pins[i].store;
+#endif
+		reg.OpBegin(&block->oplist[0],0);
+	}
+	if (stub_restart)
+	{
+		stub_restart=ngen_want_clear=false;
+		stub_used=0;
+		bm_generation++;
+	}
+	((DynaRBI*)block)->sites.clear();
+	block->generation=bm_generation;
+	ptr_forget();
+	block_sq_regs=sq_regs.count(block->addr)?sq_regs[block->addr]:0;
+#else
 	CALL((u32)intc_sched, CC_LE);
+#endif
 
 	//compile the block's opcodes
 	shil_opcode* op;
@@ -2159,6 +2916,9 @@ void ngen_Compile(RuntimeBlockInfo* block,bool force_checks, bool reset, bool st
 			reg.OpBegin(op,i);
 
 		ngen_compile_opcode(block,op,staging,optimise);
+#ifdef TARGET_PANDORY
+		ptr_after(op);
+#endif
 
 		reg.OpEnd(op);
 	}
@@ -2220,7 +2980,11 @@ void ngen_Compile(RuntimeBlockInfo* block,bool force_checks, bool reset, bool st
 
 void ngen_ResetBlocks()
 {
+#ifdef TARGET_PANDORY
+	stub_restart=true;
+#else
 	printf("@@\tngen_ResetBlocks()\n");
+#endif
 }
 /*
 	SHR ..
@@ -2322,8 +3086,12 @@ void ngen_init()
 	ccmap[shop_setab]=CC_HI;
 	ccnmap[shop_setab]=CC_LS;
 
-	//ccmap[shop_fseteq]=CC_EQ;
-	//ccmap[shop_fsetgt]=CC_GT;
+	//(the inverse of "greater" includes "not comparable")
+	ccmap[shop_fseteq]=CC_EQ;
+	ccnmap[shop_fseteq]=CC_NE;
+
+	ccmap[shop_fsetgt]=CC_GT;
+	ccnmap[shop_fsetgt]=CC_LE;
 
 }
 

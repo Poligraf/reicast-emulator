@@ -760,6 +760,10 @@ public:
 		else if (ListType==ListType_Translucent)
 			CurrentPPlist=&vdrc.global_param_tr;
 
+		// no parameter equals it and it counts as used, so the list's first one gets an entry of its own.
+		// (With a count of 0 it was filled in here, in nullPP, and its polygons were never drawn.)
+		nullPP.pcw.full=0xFFFFFFFF;
+		nullPP.count=1;
 		CurrentPP=&nullPP;
 	}
 

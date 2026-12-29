@@ -6,6 +6,10 @@
 #include "deps/zlib/zlib.h"
 
 #include "deps/crypto/md5.h"
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#include "rend/mali/mali.h"
+#endif
 
 #if FEAT_HAS_NIXPROF
 #include "profiler/profiler.h"
@@ -282,7 +286,169 @@ void* rend_thread(void* p)
 	return NULL;
 }
 
-#if !defined(TARGET_NO_THREADS)
+#ifdef TARGET_PANDORY
+/* Two threads. The ta thread turns a started render into a Frame, the gl thread draws the Frames in order. A render is started
+ * only when the ta thread is idle and one of the two Frames is free (rend_have_room); else the game's picture is dropped before
+ * any work is done for it. The SH4 waits at the end of a render until the ta thread has read what it needs from VRAM, as before.
+ * With PANDORY_TA_THREAD=0 the gl thread does both; with PANDORY_OLD_REND=1 it runs rend/gles. */
+#include <pthread.h>
+static Frame frames[2];
+static u8 frame_state[2];					// 0 free, 1 being filled, 2 ready, 3 being drawn
+static u32 frame_in, frame_out;
+static pthread_mutex_t fr_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fr_gl = PTHREAD_COND_INITIALIZER, fr_ta = PTHREAD_COND_INITIALIZER, fr_room = PTHREAD_COND_INITIALIZER;
+static bool ta_busy;
+extern u32 fskip;
+bool rend_framePending();
+void gl_swap();
+
+void rend_wake()
+{
+	pthread_mutex_lock(&fr_lock);
+	pthread_cond_broadcast(&fr_gl);
+	pthread_cond_broadcast(&fr_ta);
+	pthread_cond_broadcast(&fr_room);
+	pthread_mutex_unlock(&fr_lock);
+}
+
+/* SH4 thread: may the picture that starts now be made? Never drops two in a row. */
+bool rend_have_room()
+{
+	static bool dropped;
+	static u32 n;
+	n++;
+	pthread_mutex_lock(&fr_lock);
+	bool room = !ta_busy && !frame_state[frame_in];
+	if (popt.frameskip == PF_HALF && !dropped) room = false;
+	else if (!room && (popt.frameskip == PF_OFF || dropped))
+	{
+		const u64 t = pandory_ns();
+		while (renderer_enabled && (ta_busy || frame_state[frame_in])) pthread_cond_wait(&fr_room, &fr_lock);
+		pprof.sh4_wait_ta += pandory_ns() - t;
+		room = renderer_enabled;
+	}
+	if (room) ta_busy = true;
+	pthread_mutex_unlock(&fr_lock);
+	dropped = !room;
+	if (dropped) pprof.frames_drop++;
+	return room;
+}
+
+static u32 fog_version;
+void rend_snap_regs(RegSnap& r)
+{
+	extern float fb_scale_x, fb_scale_y;
+	static u8 table[128];
+	r.scale_x = fb_scale_x; r.scale_y = fb_scale_y;
+	r.pixel_double = VO_CONTROL.pixel_double;
+	r.hscale = SCALER_CTL.hscale;
+	r.fog_col_vert = FOG_COL_VERT; r.fog_col_ram = FOG_COL_RAM;
+	r.fog_density = FOG_DENSITY;
+	r.pt_alpha_ref = PT_ALPHA_REF;
+	if (fog_needs_update && !popt.old_rend)
+	{
+		fog_needs_update = false;
+		for (int i = 0; i < 128; i++) table[i] = ((u8*)FOG_TABLE)[i * 4 + 1];
+		fog_version++;
+	}
+	memcpy(r.fog_table, table, 128);
+	r.fog_version = fog_version;
+}
+
+/* turns the queued render into frames[frame_in]; ta thread, or the gl thread when there is none */
+static void make_frame()
+{
+	Frame& f = frames[frame_in];
+	const u64 t = pandory_ns(), tex = pprof.ta_tex;
+	_pvrrc = DequeueRender();
+	const bool ok = mali_process(_pvrrc, f);
+	const u64 e = pandory_ns();
+	pprof.ta_parse += e - t - (pprof.ta_tex - tex);
+	pprof.frames_ta++;
+	FinishRender(_pvrrc);
+	_pvrrc = 0;
+	if (!ok) { tactx_Recycle(f.ctx); f.ctx = 0; }		// its textures are uploaded all the same
+	pthread_mutex_lock(&fr_lock);
+	frame_state[frame_in] = 2;
+	frame_in ^= 1;
+	ta_busy = false;
+	pthread_cond_broadcast(&fr_gl);
+	pthread_cond_broadcast(&fr_room);
+	pthread_mutex_unlock(&fr_lock);
+	re.Set();
+}
+
+static void* ta_thread(void*)
+{
+	pandory_thread("ta", 1);
+	for (;;)
+	{
+		pthread_mutex_lock(&fr_lock);
+		while (renderer_enabled && !rend_framePending()) pthread_cond_wait(&fr_ta, &fr_lock);
+		pthread_mutex_unlock(&fr_lock);
+		if (!renderer_enabled) return NULL;
+		make_frame();
+	}
+}
+
+static void* gl_thread(void*)
+{
+	if (!renderer->Init()) die("no GLES2");
+	pandory_thread("gl", 2);                /* now: the driver's own threads would inherit the core */
+	extern int screen_width, screen_height;
+	bool first = true;
+	for (;;)
+	{
+		pthread_mutex_lock(&fr_lock);
+		while (renderer_enabled && !pandory_ui_pending() && frame_state[frame_out] != 2 && !((popt.old_rend || !popt.ta_thread) && rend_framePending()))
+			pthread_cond_wait(&fr_gl, &fr_lock);
+		pthread_mutex_unlock(&fr_lock);
+		if (!renderer_enabled) break;
+		if (pandory_ui_pending())
+		{
+			pandory_ui_draw(screen_width, screen_height);
+			gl_swap();
+			continue;
+		}
+		bool shown = false;
+		if (popt.old_rend)
+		{
+			_pvrrc = DequeueRender();
+			shown = rend_frame(_pvrrc, false);
+			FinishRender(_pvrrc);
+			_pvrrc = 0;
+			pthread_mutex_lock(&fr_lock);
+			ta_busy = false;
+			pthread_cond_broadcast(&fr_room);
+			pthread_mutex_unlock(&fr_lock);
+		}
+		else
+		{
+			if (frame_state[frame_out] != 2) make_frame();
+			Frame& f = frames[frame_out];
+			mali_draw(f);
+			shown = f.ctx != 0;
+			if (f.ctx) tactx_Recycle(f.ctx);
+			f.ctx = 0;
+			pthread_mutex_lock(&fr_lock);
+			frame_state[frame_out] = 0;
+			frame_out ^= 1;
+			pthread_cond_broadcast(&fr_room);
+			pthread_mutex_unlock(&fr_lock);
+		}
+		if (!shown) continue;
+		pandory_speed_draw(screen_width, screen_height);
+		const u64 t = pandory_ns();
+		gl_swap();
+		pprof.gl_swap += pandory_ns() - t;
+		pprof.frames_gl++;
+		if (first) { first = false; printf("first picture shown\n"); }
+	}
+	pandory_gl_release();
+	return NULL;
+}
+cThread rthd(gl_thread, 0), tthd(ta_thread, 0);
+#elif !defined(TARGET_NO_THREADS)
 cThread rthd(rend_thread,0);
 #endif
 
@@ -355,6 +521,9 @@ void rend_start_render()
 
 			ctx->rend.fb_X_CLIP=FB_X_CLIP;
 			ctx->rend.fb_Y_CLIP=FB_Y_CLIP;
+#ifdef TARGET_PANDORY
+			rend_snap_regs(ctx->rend.regs);
+#endif
 			
 			max_idx=max(max_idx,ctx->rend.idx.used());
 			max_vtx=max(max_vtx,ctx->rend.verts.used());
@@ -370,7 +539,9 @@ void rend_start_render()
 #endif
 			if (QueueRender(ctx))  {
 				palette_update();
-#if !defined(TARGET_NO_THREADS)
+#ifdef TARGET_PANDORY
+				rend_wake();
+#elif !defined(TARGET_NO_THREADS)
 				rs.Set();
 #else
 				rend_single_frame();
@@ -399,7 +570,12 @@ void rend_end_render()
 #endif
 
 	if (pend_rend) {
-#if !defined(TARGET_NO_THREADS)
+#ifdef TARGET_PANDORY
+		if (!renderer_enabled) return;
+		const u64 t = pandory_ns();
+		re.Wait();
+		pprof.sh4_wait_ta += pandory_ns() - t;
+#elif !defined(TARGET_NO_THREADS)
 		re.Wait();
 #else
 		renderer->Present();
@@ -436,6 +612,9 @@ bool rend_init()
 	switch (settings.pvr.rend) {
 		default:
 		case 0:
+#ifdef TARGET_PANDORY
+			if (!popt.old_rend) { renderer = new MaliRenderer(); break; }
+#endif
 			renderer = rend_GLES2();
 			break;
 #if HOST_OS == OS_WINDOWS
@@ -456,6 +635,9 @@ bool rend_init()
 #if !defined(_ANDROID) && HOST_OS != OS_DARWIN
   #if !defined(TARGET_NO_THREADS)
     rthd.Start();
+#ifdef TARGET_PANDORY
+	if (popt.ta_thread && !popt.old_rend) tthd.Start();
+#endif
   #else
     if (!renderer->Init()) die("rend->init() failed\n");
 
@@ -463,7 +645,7 @@ bool rend_init()
   #endif
 #endif
 
-#if SET_AFNT
+#if SET_AFNT && !defined(TARGET_PANDORY)
 	cpu_set_t mask;
 
 
@@ -497,7 +679,10 @@ bool rend_init()
 void rend_term()
 {
 	renderer_enabled = false;
-#if !defined(TARGET_NO_THREADS)
+#ifdef TARGET_PANDORY
+	rend_wake();
+	if (popt.ta_thread && !popt.old_rend) tthd.WaitToEnd();
+#elif !defined(TARGET_NO_THREADS)
 	rs.Set();
 #endif
 

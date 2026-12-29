@@ -5,6 +5,7 @@
 #include "hw/sh4/sh4_mmr.h"
 #include "types.h"
 #include "ccn.h"
+#include "hw/sh4/dyna/blockmanager.h"
 #include "../sh4_core.h"
 #include "hw/pvr/pvr_mem.h"
 #include "hw/mem/_vmem.h"
@@ -66,8 +67,14 @@ void CCN_CCR_write(u32 addr, u32 value)
 	//what is 0xAC13DBF8 from ?
 	if (temp.ICI && curr_pc!=0xAC13DBF8)
 	{
-		printf("Sh4: i-cache invalidation %08X\n",curr_pc);
-		sh4_cpu.ResetCache();
+#if FEAT_SHREC != DYNAREC_NONE
+		//changed code is noticed when it is written
+		if (!bm_GuardOn())
+#endif
+		{
+			printf("Sh4: i-cache invalidation %08X\n",curr_pc);
+			sh4_cpu.ResetCache();
+		}
 	}
 
 	temp.ICI=0;

@@ -189,7 +189,9 @@ struct Disc
 				}
 				else if (fmt==2352 && (secfmt==SECFMT_2048_MODE1 || secfmt==SECFMT_2048_MODE2_FORM1 ))
 				{
+#ifndef TARGET_PANDORY
 					printf("GDR:fmt=2352;secfmt=2048\n");
+#endif
 					memcpy(dst,temp,2048);
 				}
 				else

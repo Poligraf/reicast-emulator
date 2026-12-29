@@ -1,4 +1,8 @@
 ﻿#include "sgc_if.h"
+#ifdef TARGET_PANDORY
+#include "pandory/sound_thread.h"
+#define libCore_CDDA_Sector snd_cdda_sector
+#endif
 #include "dsp.h"
 #include "aica_mem.h"
 #include "hw/aica/aica_if.h"

@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef TARGET_PANDORY
+#include "pandory/disc_thread.h"
+#endif
 
 Disc* chd_parse(const wchar* file);
 Disc* gdi_parse(const wchar* file);
@@ -295,6 +298,9 @@ bool DiscSwap(u32 fileflags)
 
 void TermDrive()
 {
+#ifdef TARGET_PANDORY
+	disc_forget();
+#endif
 	if (disc!=0)
 		delete disc;
 
@@ -331,7 +337,11 @@ void GetDriveSector(u8 * buff,u32 StartSector,u32 SectorCount,u32 secsz)
 	//printf("GD: read %08X, %d\n",StartSector,SectorCount);
 	if (disc)
 	{
+#ifdef TARGET_PANDORY
+		disc_read(disc,StartSector,SectorCount,buff,secsz);
+#else
 		disc->ReadSectors(StartSector,SectorCount,buff,secsz);
+#endif
 		if (disc->type == GdRom && StartSector==45150 && SectorCount==7)
 		{
 			PatchRegion_0(buff,secsz);

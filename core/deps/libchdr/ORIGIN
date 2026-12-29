@@ -1,0 +1,1 @@
+libchdr, https://github.com/rtissera/libchdr, commit 72db197125ab29f1ef3bec4066884ec0e10851c8, without its build files and the microflac backend. unity.c is what is compiled.

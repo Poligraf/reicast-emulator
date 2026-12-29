@@ -115,7 +115,11 @@ void emit_Skip(u32 sz)
 }
 u32 emit_FreeSpace()
 {
+#if defined(TARGET_PANDORY) && HOST_CPU==CPU_ARM
+	return CODE_SIZE-512*1024-LastAddr;        //STUB_SIZE in rec_arm.cpp
+#else
 	return CODE_SIZE-LastAddr;
+#endif
 }
 
 
@@ -150,6 +154,11 @@ bool DoCheck(u32 pc)
 }
 
 void AnalyseBlock(RuntimeBlockInfo* blk);
+extern bool ngen_want_clear;
+void rec_optimise(RuntimeBlockInfo* blk);
+#ifdef REC_TEST
+void rectest_block(RuntimeBlockInfo* blk);
+#endif
 
 char block_hash[1024];
 
@@ -200,6 +209,13 @@ void RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 	pBranchBlock=pNextBlock=0;
 	code=0;
 	has_jcond=false;
+#ifdef REC_TEST
+	total=0; spent=0;
+	loops=loop_head=loop_stores=0;
+#endif
+	fused=0;
+	generation=0;
+	t_live_next=t_live_branch=false;
 	BranchBlock=NextBlock=csc_RetCache=0xFFFFFFFF;
 	BlockType=BET_SCL_Intr;
 	
@@ -209,14 +225,34 @@ void RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 	oplist.clear();
 
 	dec_DecodeBlock(this,SH4_TIMESLICE/2);
+
+	pages.clear();
+	source.clear();
+	guarded=UsePages(addr,sh4_code_size);
+	if (!guarded && IsOnRam(addr))
+	{
+		u32 first=addr&~3,words=(addr+sh4_code_size-first+3)/4;
+		u32* mem=(u32*)GetMemPtr(first,words*4);
+		source.assign(mem,mem+words);
+	}
+#ifdef TARGET_PANDORY
+	rec_optimise(this);
+#endif
 	AnalyseBlock(this);
+#ifdef REC_TEST
+	rectest_block(this);
+#endif
 }
 
 DynarecCodeEntryPtr rdv_CompilePC()
 {
 	u32 pc=next_pc;
 
-	if (emit_FreeSpace()<16*1024 || pc==0x8c0000e0 || pc==0xac010000 || pc==0xac008300)
+	if (emit_FreeSpace()<16*1024 ||
+#if defined(TARGET_PANDORY) && HOST_CPU==CPU_ARM
+		ngen_want_clear ||
+#endif
+		 pc==0x8c0000e0 || pc==0xac010000 || pc==0xac008300)
 		recSh4_ClearCache();
 
 	RuntimeBlockInfo* rv=0;
@@ -230,7 +266,7 @@ DynarecCodeEntryPtr rdv_CompilePC()
 		
 		bool do_opts=((rbi->addr&0x3FFFFFFF)>0x0C010100);
 		rbi->staging_runs=do_opts?100:-100;
-		ngen_Compile(rbi,DoCheck(rbi->addr),(pc&0xFFFFFF)==0x08300 || (pc&0xFFFFFF)==0x10000,false,do_opts);
+		ngen_Compile(rbi,!rbi->guarded && DoCheck(rbi->addr),(pc&0xFFFFFF)==0x08300 || (pc&0xFFFFFF)==0x10000,false,do_opts);
 		verify(rbi->code!=0);
 
 		bm_AddBlock(rbi);
@@ -281,7 +317,11 @@ u32 DYNACALL rdv_DoInterrupts(void* block_cpde)
 DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 pc)
 {
 	next_pc=pc;
-	recSh4_ClearCache();
+	RuntimeBlockInfo* rbi=bm_GetBlock(pc);
+	if (rbi)
+		bm_Discard(rbi);
+	else
+		recSh4_ClearCache();
 	return rdv_CompilePC();
 }
 

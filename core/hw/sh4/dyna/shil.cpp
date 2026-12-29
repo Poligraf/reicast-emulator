@@ -947,7 +947,7 @@ void AnalyseBlock(RuntimeBlockInfo* blk)
 		else
 			last_op_sets_flags=false;
 	}
-	if (!last_op_sets_flags)
+	if (!last_op_sets_flags && !blk->fused)
 		enjcond(blk);
 	//read_v4m3z1(blk);
 	//rw_related(blk);

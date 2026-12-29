@@ -1,4 +1,5 @@
 #include "common.h"
+#ifndef TARGET_PANDORY     //there: pandory/chd5.cpp
 
 #include "deps/chdr/chd.h"
 
@@ -165,3 +166,4 @@ Disc* chd_parse(const wchar* file)
 		return 0;
 	}
 }
+#endif

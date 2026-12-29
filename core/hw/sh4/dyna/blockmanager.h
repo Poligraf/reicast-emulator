@@ -47,6 +47,15 @@ struct RuntimeBlockInfo: RuntimeBlockInfo_Core
 
 	BlockEndType BlockType;
 	bool has_jcond;
+#ifdef REC_TEST
+	u64 total;
+	u32 loops,loop_head,loop_stores;
+	double spent;
+	double Cost(double& round);
+#endif
+	u8 fused;              //1: the last op is the compare for the branch at the end; 2: and it only sets the flags,
+	bool t_live_next;      //T has to be stored on the ways out where these are set
+	bool t_live_branch;
 
 	vector<shil_opcode> oplist;
 
@@ -71,12 +80,22 @@ struct RuntimeBlockInfo: RuntimeBlockInfo_Core
 
 	u32 memops;
 	u32 linkedmemops;
+
+	//what the block was made from: code and the literals taken over from it
+	bool guarded;          //its RAM pages are write protected: no check needed when it runs
+	u32 list_index;        //in all_blocks
+	u32 generation;        //bm_generation when it was translated
+	vector<u16> pages;     //RAM pages, when guarded
+	vector<u32> source;    //a copy of the code, when it checks itself
+	bool UsePages(u32 start,u32 len);   //guards them; false: at least one can't be
 };
 
 struct CachedBlockInfo: RuntimeBlockInfo_Core
 {
 	RuntimeBlockInfo* block;
 };
+
+typedef vector<RuntimeBlockInfo*> bm_List;
 
 void bm_WriteBlockMap(const string& file);
 
@@ -94,9 +113,14 @@ DynarecCodeEntryPtr DYNACALL bm_GetCode2(u32 addr);
 
 RuntimeBlockInfo* bm_GetBlock(void* dynarec_code);
 RuntimeBlockInfo* bm_GetStaleBlock(void* dynarec_code);
+extern u32 bm_generation;            //counts how often the code cache was emptied
 RuntimeBlockInfo* DYNACALL bm_GetBlock(u32 addr);
 
 void bm_AddBlock(RuntimeBlockInfo* blk);
+void bm_Discard(RuntimeBlockInfo* blk);             //one block: unlinks it from the others
+bool bm_RamWriteAccess(u8* address);                //fault handler: true if it was a guarded page
+void bm_RamWriteRange(u32 dst,u32 len);             //before a big write: opens its pages at once
+bool bm_GuardOn();
 void bm_Reset();
 void bm_Periodical_1s();
 void bm_Periodical_14k();

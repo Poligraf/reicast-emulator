@@ -286,6 +286,9 @@ void  DYNACALL WriteMem_area0(u32 addr,T data)
 	{
 		//EMUERROR4("Write to area0_32 not implemented [AICA- Wave Memory], addr=%x,data=%x,size=%d",addr,data,sz);
 		//aica_writeram(addr,data,sz);
+#ifdef TARGET_PANDORY
+		__sync_synchronize();     //what was written before has to arrive before this, see sound_thread.cpp
+#endif
 		WriteMemArrRet(aica_ram.data,addr&ARAM_MASK,data,sz);
 		return;
 	}

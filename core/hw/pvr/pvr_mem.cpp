@@ -15,6 +15,7 @@
 //TODO : Fix registers arrays , they must be smaller now doe to the way SB registers are handled
 #include "types.h"
 #include "hw/holly/holly_intc.h"
+#include "hw/holly/sb.h"
 
 
 //YUV converter code :)
@@ -31,8 +32,11 @@ u32 YUV_y_curr;
 u32 YUV_x_size;
 u32 YUV_y_size;
 
+static bool YUV_fresh;
+
 void YUV_init()
 {
+	YUV_fresh=true;
 	YUV_x_curr=0;
 	YUV_y_curr=0;
 
@@ -172,14 +176,31 @@ void YUV_data(u32* data , u32 count)
 	
 	count*=32;
 
-	while(count>=block_size)
-	{
-		YUV_ConvertMacroBlock((u8*)data); //convert block
-		data+=block_size>>2;
-		count-=block_size;
-	}
+	//store queues bring 32 bytes at a time
+	static u32 part[384/4];
+	static u32 have;
+	if (YUV_fresh) { YUV_fresh=false; have=0; }
 
-	verify(count==0);
+	while(count)
+	{
+		if (have==0 && count>=block_size)
+		{
+			YUV_ConvertMacroBlock((u8*)data); //convert block
+			data+=block_size>>2;
+			count-=block_size;
+			continue;
+		}
+		u32 n=min(block_size-have,count);
+		memcpy((u8*)part+have,data,n);
+		data+=n>>2;
+		count-=n;
+		have+=n;
+		if (have==block_size)
+		{
+			have=0;
+			YUV_ConvertMacroBlock((u8*)part);
+		}
+	}
 }
 
 //Regs
@@ -244,6 +265,16 @@ void NOINLINE MemWrite32(void* dst, void* src)
 	memcpy((u64*)dst,(u64*)src,32);
 }
 
+// a store queue written to texture memory: address&0x1FFFFFF is 0x1000000 and up
+extern "C" void ta_sq_vram(u32 address,u32* sq)
+{
+	if (SB_LMMODE0==0)                      // 64 bit path: as it lies in memory
+		memcpy(&vram.data[address&(VRAM_MASK-0x1F)],sq,32);
+	else
+		for (u32 i=0;i<8;i++)
+			*(u32*)&vram[pvr_map32(address+i*4) & VRAM_MASK]=sq[i];
+}
+
 #if HOST_CPU!=CPU_ARM
 extern "C" void DYNACALL TAWriteSQ(u32 address,u8* sqb)
 {
@@ -260,10 +291,7 @@ extern "C" void DYNACALL TAWriteSQ(u32 address,u8* sqb)
 	}
 	else //Vram Writef
 	{
-		//shouldn't really get here (?)
-		//printf("Vram Write 0x%X , size %d\n",address,count*32);
-		u8* vram=sqb+512+0x04000000;
-		MemWrite32(&vram[address_w&(VRAM_MASK-0x1F)],sq);
+		ta_sq_vram(address_w,(u32*)sq);
 	}
 }
 #endif
@@ -282,15 +310,15 @@ void pvr_Reset(bool Manual)
 u32 pvr_map32(u32 offset32)
 {
 		//64b wide bus is achieved by interleaving the banks every 32 bits
-		const u32 bank_bit = VRAM_BANK_BIT;
-		const u32 static_bits = VRAM_MASK - (VRAM_BANK_BIT * 2 - 1);
-		const u32 offset_bits = VRAM_BANK_BIT - 1;
+		//(was *8 with the low two bits in it, which put 32 bit accesses in the wrong places)
+		const u32 static_bits = (VRAM_MASK - (VRAM_BANK_BIT * 2 - 1)) | 3;
+		const u32 offset_bits = (VRAM_BANK_BIT - 1) & ~3;
 
 		u32 bank = (offset32 & VRAM_BANK_BIT) / VRAM_BANK_BIT;
 
 		u32 rv = offset32 & static_bits;
 
-		rv |= (offset32 & offset_bits) * 8;
+		rv |= (offset32 & offset_bits) * 2;
 
 		rv |= bank * 4;
 

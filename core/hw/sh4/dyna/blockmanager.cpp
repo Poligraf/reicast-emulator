@@ -18,6 +18,13 @@
 //#include "../intc.h"
 //#include "../tmu.h"
 #include "hw/sh4/sh4_mem.h"
+#include "hw/mem/_vmem.h"
+#if HOST_OS==OS_LINUX
+#include <sys/mman.h>
+#endif
+#ifdef TARGET_PANDORY
+#include "pandory/pandory.h"
+#endif
 
 
 #if HOST_OS==OS_LINUX && defined(DYNA_OPROF)
@@ -28,13 +35,16 @@ op_agent_t          oprofHandle;
 #if FEAT_SHREC != DYNAREC_NONE
 
 
-typedef vector<RuntimeBlockInfo*> bm_List;
+#ifdef REC_TEST
+void rectest_fold(RuntimeBlockInfo* b);
+#endif
 
 #define BLOCKS_IN_PAGE_LIST_COUNT (RAM_SIZE/4096)
 bm_List blocks_page[BLOCKS_IN_PAGE_LIST_COUNT];
 
 bm_List all_blocks;
 bm_List del_blocks;
+u32 bm_generation;
 #include <set>
 
 struct BlockMapCMP
@@ -131,21 +141,31 @@ RuntimeBlockInfo* bm_GetStaleBlock(void* dynarec_code)
 {
 	for(u32 i=0;i<del_blocks.size();i++)
 	{
-		if (del_blocks[i]->contains_code((u8*)dynarec_code))
+		if (del_blocks[i]->generation==bm_generation && del_blocks[i]->contains_code((u8*)dynarec_code))
 			return del_blocks[i];
 	}
 
 	return 0;
 }
 
+//set once a second
+static bool free_dropped;
+
 void bm_AddBlock(RuntimeBlockInfo* blk)
 {
-	/*
-	if (IsOnRam(blk->addr) && PageIsConst(blk->addr))
+	if (free_dropped)
 	{
-		blocks_page[(blk->addr&RAM_MASK)/PAGE_SIZE].push_back(blk);
+		//a new block is translated: none is running
+		free_dropped=false;
+		for (size_t i=0;i<del_blocks.size();i++)
+			delete del_blocks[i];
+		del_blocks.clear();
 	}
-	*/
+
+	for (size_t i=0;i<blk->pages.size();i++)
+		blocks_page[blk->pages[i]].push_back(blk);
+
+	blk->list_index=all_blocks.size();
 	all_blocks.push_back(blk);
 	if (blkmap.find(blk)!=blkmap.end())
 	{
@@ -172,6 +192,191 @@ void bm_AddBlock(RuntimeBlockInfo* blk)
 	}
 #endif
 
+}
+
+/*
+	RAM pages with translated code are write protected. A write to one drops the blocks made from it (and only
+	those) and opens the page. A page that is written again and again stays open: its blocks compare the code
+	themselves each time they run.
+*/
+#define GUARD_WRITES 6
+
+static bool guard_on;
+static bool page_guarded[BLOCKS_IN_PAGE_LIST_COUNT];
+static u8 page_writes[BLOCKS_IN_PAGE_LIST_COUNT];
+
+bool bm_GuardOn() { return guard_on; }
+
+#if !defined(TARGET_NO_NVMEM) && HOST_OS==OS_LINUX
+static void ram_protect(u32 offset,u32 len,bool write)
+{
+	if (mprotect(mem_b.data+offset,len,PROT_READ|(write?PROT_WRITE:0))!=0)
+		die("mprotect of RAM failed");
+}
+#else
+static void ram_protect(u32 offset,u32 len,bool write) { }
+#endif
+
+static void guard_init()
+{
+#if defined(TARGET_PANDORY) && !defined(TARGET_NO_NVMEM)
+	guard_on=popt.page_smc==1 && _nvmem_enabled();
+	//the mirrors of the RAM: seldom used. The first write to a page through one opens that page for good
+	if (guard_on)
+		ram_protect(RAM_SIZE,0x04000000-RAM_SIZE,false);
+#endif
+}
+
+static void page_open(u32 page)
+{
+	bm_List list;
+	list.swap(blocks_page[page]);
+	for (size_t i=0;i<list.size();i++)
+	{
+		//the lists of its other pages
+		RuntimeBlockInfo* blk=list[i];
+		for (size_t k=0;k<blk->pages.size();k++)
+		{
+			bm_List& other=blocks_page[blk->pages[k]];
+			bm_List::iterator it=std::find(other.begin(),other.end(),blk);
+			if (it!=other.end())
+				other.erase(it);
+		}
+		blk->pages.clear();
+		bm_Discard(blk);
+	}
+	page_guarded[page]=false;
+}
+
+bool bm_RamWriteAccess(u8* address)
+{
+	if (!guard_on)
+		return false;
+
+	u32 offset=address-mem_b.data;
+	if (address<mem_b.data || offset>=0x04000000)
+		return false;
+
+	u32 page=(offset&RAM_MASK)/PAGE_SIZE;
+
+	if (offset>=RAM_SIZE)
+	{
+		page_writes[page]=GUARD_WRITES;
+		if (page_guarded[page])
+		{
+			page_open(page);
+			ram_protect(page*PAGE_SIZE,PAGE_SIZE,true);
+		}
+		ram_protect(offset&~PAGE_MASK,PAGE_SIZE,true);
+		return true;
+	}
+
+	if (!page_guarded[page])
+		return false;
+
+#ifdef TARGET_PANDORY
+	pprof.code_faults++;
+#endif
+	if (page_writes[page]<GUARD_WRITES)
+		page_writes[page]++;
+	page_open(page);
+	ram_protect(page*PAGE_SIZE,PAGE_SIZE,true);
+	return true;
+}
+
+void bm_RamWriteRange(u32 dst,u32 len)
+{
+	if (!guard_on || !len || !IsOnRam(dst))
+		return;
+
+	u32 page=(dst&RAM_MASK)/PAGE_SIZE,end=((dst&RAM_MASK)+len-1)/PAGE_SIZE;
+	if (end>=BLOCKS_IN_PAGE_LIST_COUNT)
+		end=BLOCKS_IN_PAGE_LIST_COUNT-1;
+
+	while (page<=end)
+	{
+		if (!page_guarded[page]) { page++; continue; }
+		u32 first=page;
+		while (page<=end && page_guarded[page])
+			page_open(page++);
+		ram_protect(first*PAGE_SIZE,(page-first)*PAGE_SIZE,true);
+	}
+}
+
+bool RuntimeBlockInfo::UsePages(u32 start,u32 len)
+{
+	if (!guard_on || !IsOnRam(start))
+		return false;
+
+	u32 first=(start&RAM_MASK)/PAGE_SIZE,last=((start&RAM_MASK)+len-1)/PAGE_SIZE;
+	if (last>=BLOCKS_IN_PAGE_LIST_COUNT)
+		return false;
+	for (u32 page=first;page<=last;page++)
+		if (page_writes[page]>=GUARD_WRITES)
+			return false;
+
+	for (u32 page=first;page<=last;page++)
+	{
+		if (!page_guarded[page])
+		{
+			page_guarded[page]=true;
+			ram_protect(page*PAGE_SIZE,PAGE_SIZE,false);
+		}
+		if (std::find(pages.begin(),pages.end(),page)==pages.end())
+			pages.push_back(page);
+	}
+	return true;
+}
+
+static void guard_reset()
+{
+	if (!guard_on)
+		return;
+	memset(page_guarded,0,sizeof(page_guarded));
+	ram_protect(0,RAM_SIZE,true);
+}
+
+void bm_Discard(RuntimeBlockInfo* blk)
+{
+	verify(all_blocks[blk->list_index]==blk);
+
+	if (FPCA(blk->addr)==blk->code)
+		FPCA(blk->addr)=ngen_FailedToFindBlock;
+
+	//no block may jump into it any more, dropped ones that still run included
+	for (size_t i=0;i<blk->pre_refs.size();i++)
+	{
+		RuntimeBlockInfo* pre=blk->pre_refs[i];
+		if (pre->pBranchBlock!=blk && pre->pNextBlock!=blk)
+			continue;
+		if (pre->pBranchBlock==blk) pre->pBranchBlock=0;
+		if (pre->pNextBlock==blk) pre->pNextBlock=0;
+		pre->Relink();
+	}
+	blk->pre_refs.clear();
+
+	for (size_t i=0;i<blk->pages.size();i++)
+	{
+		bm_List& list=blocks_page[blk->pages[i]];
+		bm_List::iterator it=std::find(list.begin(),list.end(),blk);
+		if (it!=list.end())
+			list.erase(it);
+	}
+	blk->pages.clear();
+
+	blkmap.erase(blk);
+	RuntimeBlockInfo* last=all_blocks.back();
+	all_blocks[blk->list_index]=last;
+	last->list_index=blk->list_index;
+	all_blocks.pop_back();
+
+	del_blocks.push_back(blk);
+#ifdef REC_TEST
+	rectest_fold(blk);
+#endif
+#ifdef TARGET_PANDORY
+	pprof.code_discards++;
+#endif
 }
 
 u32 PAGE_STATE[RAM_SIZE/32];
@@ -266,10 +471,15 @@ void FindPath(u32 start)
 u32 rebuild_counter=20;
 void bm_Periodical_1s()
 {
+#ifdef TARGET_PANDORY
+	//one of them may be running right now, see bm_AddBlock
+	free_dropped=true;
+#else
 	for (u32 i=0;i<del_blocks.size();i++)
 		delete del_blocks[i];
 
 	del_blocks.clear();
+#endif
 
 	if (rebuild_counter>0) rebuild_counter--;
 #if HOST_OS==OS_WINDOWS && 0
@@ -379,9 +589,24 @@ void bm_Reset()
 	}
 
 	_vmem_bm_reset();
+	guard_reset();
+
+	//dropped blocks (one of them may be running) may jump into blocks that go now
+	for (size_t i=0; i<del_blocks.size(); i++)
+	{
+		//(without links: from before an earlier reset, its code may be overwritten already)
+		if (!del_blocks[i]->pNextBlock && !del_blocks[i]->pBranchBlock)
+			continue;
+		del_blocks[i]->pNextBlock=0;
+		del_blocks[i]->pBranchBlock=0;
+		del_blocks[i]->Relink();
+	}
 
 	for (size_t i=0; i<all_blocks.size(); i++)
 	{
+#ifdef REC_TEST
+		rectest_fold(all_blocks[i]);
+#endif
 		all_blocks[i]->relink_data=0;
 		all_blocks[i]->pNextBlock=0;
 		all_blocks[i]->pBranchBlock=0;
@@ -410,6 +635,7 @@ void bm_Reset()
 
 void bm_Init()
 {
+	guard_init();
 
 #ifdef DYNA_OPROF
 	oprofHandle=op_open_agent();
@@ -562,7 +788,8 @@ void bm_Sort()
 
 RuntimeBlockInfo::~RuntimeBlockInfo()
 {
-
+	if (pBranchBlock) pBranchBlock->RemRef(this);
+	if (pNextBlock) pNextBlock->RemRef(this);
 }
 #include <algorithm>
 
@@ -573,7 +800,9 @@ void RuntimeBlockInfo::AddRef(RuntimeBlockInfo* other)
 
 void RuntimeBlockInfo::RemRef(RuntimeBlockInfo* other) 
 { 
-	pre_refs.erase(find(pre_refs.begin(),pre_refs.end(),other)); 
+	vector<RuntimeBlockInfo*>::iterator it=find(pre_refs.begin(),pre_refs.end(),other);
+	if (it!=pre_refs.end())      //once only, when both ways out lead to the same block
+		pre_refs.erase(it); 
 }
 
 bool print_stats;
