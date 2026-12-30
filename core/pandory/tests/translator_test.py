@@ -76,8 +76,12 @@ class Piece:
                     if any(w >> 8 & 15 == 7 and (w >> 12 in (0, 3, 4, 5, 6, 7, 14) or w >> 12 == 2 and w & 15 > 8) for w in s.c[a:]): del s.c[a:]; s.off = o
                 if r.random() < .5: s.e(0x4710, 0x8B00 | (st - len(s.c) - 3) & 255)
                 else: s.e(0x4710, 0x8F00 | (st - len(s.c) - 3) & 255, 0x7000 | r.randrange(7) << 8 | r.randrange(256))
-            elif k < .75: s.e(0xA000, 0x7000 | r.randrange(8) << 8 | r.randrange(256))              # bra to the next instruction but one, slot
-            elif k < .85 and not s.sz:                                                              # a jump to an address that comes from memory
+            elif k < .70:                                                                           # a long loop with few registers: the timer comes in between, values stay in registers
+                g = r.sample([0, 1, 2, 3, 4, 5, 6, 8, 9, 10], r.choice([3, 4, 5])); w = [x for x in g if x < 7] or [0]; s.e(0xE700 | r.randrange(40, 128), 0x4708); st = len(s.c)
+                for _ in range(r.randrange(3, 16)): s.e(r.choice([0x6003, 0x300C, 0x3008, 0x200A, 0x200B, 0x600C, 0x600B, 0x6008]) | r.choice(w) << 8 | r.choice(g) << 4)
+                s.e(0x4710, 0x8B00 | (st - len(s.c) - 3) & 255)
+            elif k < .78: s.e(0xA000, 0x7000 | r.randrange(8) << 8 | r.randrange(256))              # bra to the next instruction but one, slot
+            elif k < .87 and not s.sz:                                                              # a jump to an address that comes from memory
                 p = s.ptr(4, 64)
                 if p is not None: s.lit.append((len(s.c), 'here+5')); s.e(0xD000, 0x2002 | (p + 8) << 8, 0x6002 | (p + 8) << 4, 0x402B, 0x7000 | r.randrange(1, 8) << 8 | r.randrange(256))
         if s.sz: s.e(0xF3FD)
