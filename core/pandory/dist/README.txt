@@ -64,6 +64,10 @@ Other games may be slower. FRAME SKIP leaves out the missing pictures. The log
 says every two seconds how fast the game ran and what each of the four cores
 did ("profile:" lines).
 
+NOT EMULATED
+Pictures a game draws for its own use, not for the screen: Crazy Taxi 2's pause
+menu, for example, stands on black instead of on the stopped game.
+
 SWITCHES, to compare (add in front of ./"$BIN_NAME" in
 roms_pandory/scripts/reicast.sh; everything is on unless switched off)
   PANDORY_REC=0             the processor translator without the new steps

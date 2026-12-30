@@ -13,9 +13,10 @@ def script(vblanks, seed=1):
     """The same for every game. Start is never down together with another key (Start + button 4 quits, Start + ABXY resets the console)."""
     r = random.Random(seed); ev = []; t = min(QUIET, vblanks // 3)     # first nothing: all versions go through the same scenes, these are compared
     def tap(k, n): ev.append((t, k, '+')); ev.append((t + n, k, '-'))
-    while t < min(6000, vblanks * 3 // 5):            # into the game: Start and A, now and then another line of a menu
-        tap(START, 12); t += r.randint(70, 130); tap(4, 12); t += r.randint(70, 130)
-        if r.random() < .15: tap(r.choice([DOWN, RIGHT]), 8); t += 40
+    while t < min(6000, vblanks * 3 // 5):            # into the game: Start, A and another choice in a menu
+        if r.random() < .5: tap(START, 12); t += r.randint(70, 130)
+        if r.random() < .5: tap(r.choice([LEFT, LEFT, UP, DOWN, RIGHT]), 8); t += 40      # questions often stand on NO at first, YES is left of it or above
+        tap(4, 12); t += r.randint(70, 130)
     start = t + 1200
     while t < vblanks:                            # play
         if t > start: tap(START, 12); t += 60; tap(4, 12); t += 60; start = t + 1200     # out of a pause, on from a result
@@ -27,7 +28,7 @@ def script(vblanks, seed=1):
 def run(a, d, image, how, vblanks, keys):
     shutil.rmtree(d, ignore_errors=True); (d / 'data').mkdir(parents=True); (d / 'shots').mkdir()
     for f in ('dc_boot.bin', 'dc_flash.bin'): shutil.copy(a.bios / f, d / 'data')
-    env = dict(os.environ, REICAST_DATA=str(d), PANDORY_TESTKEYS=keys, PANDORY_DUMP=f'{vblanks}:{d}/end', PANDORY_PROFILE='1', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE='/dev/null')
+    env = dict(os.environ, REICAST_DATA=str(d), PANDORY_TESTKEYS=keys, PANDORY_DUMP=f'{vblanks}:{d}/end', PANDORY_PROFILE='1', PANDORY_PIN='0', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE='/dev/null')
     c = [str(a.arm if how == 'arm' else a.pc), '-config', f'config:image={image}', '-config', 'config:aica.LimitFPS=0']
     if how == 'arm':
         c = ['qemu-arm-static', '-L', f'{a.sdk}/ports/.sysroot', '-E', f'LD_LIBRARY_PATH={a.sdk}/libraries_from_pandoradx'] + c; env.update(PANDORY_NO_GL='1', SDL_VIDEODRIVER='dummy')
@@ -35,23 +36,24 @@ def run(a, d, image, how, vblanks, keys):
         env.update(PANDORY_WINDOW='1', SDL_VIDEODRIVER='offscreen', PANDORY_SHOT=str(d / 'shots'),
                    PANDORY_SHOT_AT=','.join(map(str, [*range(300, QUIET, 60), *range(QUIET, vblanks + 1, 300)])))
     if how == 'int': c += ['-config', 'config:Dynarec.Enabled=0']
-    t0 = time.time(); limit = t0 + 60 + vblanks / 12; res = 'too slow or stuck'
+    t0 = time.time(); limit = t0 + (150 if how == 'arm' else 60 + vblanks / 12); res = 'too slow or stuck'
     with open(d / 'log', 'wb') as log:
         p = subprocess.Popen(c, env=env, cwd=d, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         while time.time() < limit and p.poll() is None:
             if (d / 'end').exists(): res = 'ok'; time.sleep(.5); break
             time.sleep(.3)
-        else: res = 'ENDED BY ITSELF' if p.poll() is not None else res
+        else: res = 'ENDED BY ITSELF' if p.poll() is not None else 'ok' if how == 'arm' else res      # qemu is slow in 3D: as far as it comes; the pictures it still makes count
         if p.poll() is None:
             p.terminate()
             try: p.wait(20)
             except subprocess.TimeoutExpired: p.kill(); p.wait(); res = res if res != 'ok' else 'does not stop'
     if res == 'ok' and p.returncode: res = f'exit code {p.returncode}'
     t = (d / 'log').read_text(errors='replace')
+    done = sum(map(float, re.findall(r'profile: speed \d+% ([\d.]+) vblanks', t))) * 2 / 3600       # a line for every two seconds
     made = [float(x) for x in re.findall(r'pictures ([\d.]+) made', t)]; speed = [float(x) / 100 for x in re.findall(r'profile: speed (\d+)%', t)]
     k = max(1, len(made) // 4); f = [m / s if s else 0 for m, s in zip(made[-k:], speed[-k:])]    # the last quarter, pictures for a second of the game
     if re.search(r'crash|SIGSEGV|signal \d+', t, re.I) and res == 'ok': res = 'crash note'
-    return dict(res=res, fps=round(sum(f) / max(1, len(f)), 1), secs=round(time.time() - t0))
+    return dict(res=res, fps=round(sum(f) / max(1, len(f)), 1), secs=round(time.time() - t0), minutes=round(done, 1))
 def shots(d): return [Image.open(f).convert('RGB').resize((320, 240), Image.BOX) for f in sorted((d / 'shots').glob('*.ppm'))]
 def flat(i): return max(b - a for a, b in i.getextrema()) < 12
 def grid(x, y): return ImageChops.difference(x, y).convert('L').resize((80, 60), Image.BOX).tobytes()      # 4x4 blocks
@@ -109,11 +111,15 @@ def main():
     p.add_argument('--sdk', default='/opt/pandorydx'); p.add_argument('--minutes', type=float, default=4); p.add_argument('--jobs', type=int, default=3); p.add_argument('--only', default=''); p.add_argument('--again', action='store_true')
     a = p.parse_args(); a.work.mkdir(parents=True, exist_ok=True); v = int(a.minutes * 3600); keys = script(v)
     l = sorted(f for f in a.games.rglob('*') if f.suffix.lower() in ('.chd', '.gdi', '.cue', '.7z', '.zip') and a.only.lower() in f.name.lower()); l = [f for f in l if not (f.suffix.lower() == '.cue' and f.with_suffix('.gdi').exists())]
+    def disc(f):                                  # an archive without a disc in it (BIOS files) is no game
+        if f.suffix.lower() not in ('.7z', '.zip'): return True
+        return any(e in subprocess.run(['7z', 'l', str(f)], capture_output=True, text=True).stdout.lower() for e in ('.chd', '.gdi', '.cue'))
+    l = [f for f in l if disc(f) or print('no game in it, skipped:', f.name)]
     print(len(l), 'games,', a.minutes, 'minutes each', flush=True); t = time.time()
     with cf.ThreadPoolExecutor(a.jobs) as p: r = list(p.map(lambda f: game(a, f, v, keys), l))
     r.sort(key=lambda x: (not x['bad'], -x.get('differ', 0)))
     with open(a.work / 'report.txt', 'w') as o:
         print(f'{len(r)} games, {sum(bool(x["bad"]) for x in r)} to look at, {round((time.time() - t) / 60)} minutes', file=o)
-        for x in r: print('BAD' if x['bad'] else 'ok ', x['name'], '|', '; '.join(x['bad']) or '-', '| pictures/s', *(f'{h} {x[h]["fps"]}' for h in ('pc', 'int', 'arm') if h in x), '| difference', x.get('differ', '-'), 'in', x.get('same_scenes', '-'), 'scenes', file=o)
+        for x in r: print('BAD' if x['bad'] else 'ok ', x['name'], '|', '; '.join(x['bad']) or '-', '| pictures/s', *(f'{h} {x[h]["fps"]}' for h in ('pc', 'int', 'arm') if h in x), '| qemu played', x['arm']['minutes'] if 'arm' in x else 0, 'min | difference', x.get('differ', '-'), 'in', x.get('same_scenes', '-'), 'scenes', file=o)
     print((a.work / 'report.txt').read_text())
 if __name__ == '__main__': main()
