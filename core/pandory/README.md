@@ -21,6 +21,8 @@ The build always starts from the beginning, because the Makefile does not see ch
   the table in `pandory.cpp` (B to `K_3`, or leave E out), build again and run it.
 * `soulcalibur_test.sh <pc reicast.elf> <your Soulcalibur> <folder with the BIOS files> <work folder>`: the translator's text against the
   interpreter's, and memory cards over two starts.
+* `library_test.py <games> <work folder> --bios DIR --pc ELF [--arm ELF]`: plays every game of a folder for four minutes with the same
+  made-up button presses, unattended, and lists crashes, hangs, empty screens and scenes that look different from the interpreter's.
 * `startkey_test.c`, `flash_test.c`, `cue_test.cpp`, `disc_test.cpp`, `texconv_test.cpp`: the first lines of each file say how to build
   it, and most also name the `-D` switch that must make it fail.
 

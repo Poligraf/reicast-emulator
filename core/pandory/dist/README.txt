@@ -1,9 +1,9 @@
 REICAST (DREAMCAST) FOR THE PANDORY DX
 ======================================
 The Dreamcast emulator reicast r7, from its OpenPandora version, for one or two
-players. Played on the cabinet: Marvel vs. Capcom 2 and Crazy Taxi 2, both at full
-speed. Soulcalibur, Sonic Adventure 2, Jet Set Radio and Unreal Tournament were
-only started on a PC. No games or BIOS files are included.
+players. Six games were tried on the cabinet: Marvel vs. Capcom 2, Crazy Taxi 2,
+Soulcalibur, Sonic Adventure 2, Jet Set Radio and Unreal Tournament (see SPEED).
+No games or BIOS files are included.
 
 INSTALL
 1. Copy the folders "pandory" and "roms_pandory" to the root of your card.
@@ -47,17 +47,22 @@ These are kept for each game.
 FILES IT MAKES IN pandory/reicast/
   reicast.log         the log of the last start. If something is wrong or slow,
                       send it. An empty file named "nolog" stops it.
-  vmu_save_*.bin      the memory cards: your saves
+  vmu_save_*.bin      the two memory cards: your saves. Cards of the first test
+                      builds are repaired at the start
   data/dc_nvmem.bin   the console's settings
   settings/, emu.cfg  the menu's and the emulator's settings
 Saves are written while you play. End with QUIT, not by switching off.
 
-SPEED
-On the cabinet Marvel vs. Capcom 2 and Crazy Taxi 2 run at 99 to 100 percent.
-Marvel shows 58 to 60 pictures a second in a fight, Crazy Taxi 52 to 54 of 60
-while driving (FRAME SKIP leaves out the rest). Other games may be slower. The
-log says every two seconds how fast the game ran and what each of the four
-cores did ("profile:" lines).
+SPEED, on the cabinet (100 percent = as fast as the console)
+  Marvel vs. Capcom 2   99 to 100 percent, 58 to 60 pictures a second in a fight
+  Soulcalibur           99 to 100 percent, about 48 of 60 pictures in a fight
+  Crazy Taxi 2          99 to 100 percent, 52 to 54 of 60 pictures
+  Sonic Adventure 2     99 percent, 37 to 46 of 60 pictures in the first level
+  Jet Set Radio         99 to 100 percent, 30 pictures (the game has no more)
+  Unreal Tournament     100 percent in small rooms, 52 to 76 in open places
+Other games may be slower. FRAME SKIP leaves out the missing pictures. The log
+says every two seconds how fast the game ran and what each of the four cores
+did ("profile:" lines).
 
 SWITCHES, to compare (add in front of ./"$BIN_NAME" in
 roms_pandory/scripts/reicast.sh; everything is on unless switched off)
