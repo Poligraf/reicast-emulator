@@ -34,7 +34,7 @@ def run(a, d, image, how, vblanks, keys):
         c = ['qemu-arm-static', '-L', f'{a.sdk}/ports/.sysroot', '-E', f'LD_LIBRARY_PATH={a.sdk}/libraries_from_pandoradx'] + c; env.update(PANDORY_NO_GL='1', SDL_VIDEODRIVER='dummy')
     else:
         env.update(PANDORY_WINDOW='1', SDL_VIDEODRIVER='offscreen', PANDORY_SHOT=str(d / 'shots'),
-                   PANDORY_SHOT_AT=','.join(map(str, [*range(300, QUIET, 60), *range(QUIET, vblanks + 1, 300)])))
+                   PANDORY_SHOT_AT=','.join(map(str, [*range(300, QUIET, 40), *range(QUIET, vblanks + 1, 300)])))
     if how == 'int': c += ['-config', 'config:Dynarec.Enabled=0']
     t0 = time.time(); limit = t0 + (150 if how == 'arm' else 60 + vblanks / 12); res = 'too slow or stuck'
     with open(d / 'log', 'wb') as log:
@@ -53,7 +53,8 @@ def run(a, d, image, how, vblanks, keys):
     made = [float(x) for x in re.findall(r'pictures ([\d.]+) made', t)]; speed = [float(x) / 100 for x in re.findall(r'profile: speed (\d+)%', t)]
     k = max(1, len(made) // 4); f = [m / s if s else 0 for m, s in zip(made[-k:], speed[-k:])]    # the last quarter, pictures for a second of the game
     if re.search(r'crash|SIGSEGV|signal \d+', t, re.I) and res == 'ok': res = 'crash note'
-    return dict(res=res, fps=round(sum(f) / max(1, len(f)), 1), secs=round(time.time() - t0), minutes=round(done, 1))
+    return dict(res=res, fps=round(sum(f) / max(1, len(f)), 1), secs=round(time.time() - t0), minutes=round(done, 1),
+                quiet=len(re.findall(r'^picture \d+', t.split('key: scancode')[0], re.M)))        # pictures from before the first key
 def shots(d): return [Image.open(f).convert('RGB').resize((320, 240), Image.BOX) for f in sorted((d / 'shots').glob('*.ppm'))]
 def flat(i): return max(b - a for a, b in i.getextrema()) < 12
 def grid(x, y): return ImageChops.difference(x, y).convert('L').resize((80, 60), Image.BOX).tobytes()      # 4x4 blocks
@@ -64,9 +65,11 @@ def compare(rec, ref):
     Soulcalibur with the broken letters of December 2026: 16 to 18, without: 0."""
     da, db = [detail(i) for i in rec], [detail(i) for i in ref]; out = []; near = lambda p, q, n: abs(p - q) <= 3 + max(p, q) // n
     still = lambda l: [None] + [[near(p, q, 5) for p, q in zip(l[i], l[i - 1])] for i in range(1, len(l))]; sa, sb = still(da), still(db)
+    light = lambda i: sum(i.resize((1, 1), Image.BOX).convert('L').tobytes()); la, lb = [light(i) for i in rec], [light(i) for i in ref]
     for n in range(1, len(da)):
         best = (0, 0)
         for j in range(1, len(db)):
+            if abs(la[n] - lb[j]) > 4: continue          # a fade
             act = [near(p, q, 4) for p, q, s, t in zip(da[n], db[j], sa[n], sb[j]) if s and t and max(p, q) > 8]
             if len(act) >= 250: best = max(best, (sum(act) / len(act), j))
         if best[0] > .4: out.append((100 * (1 - best[0]), n, best[1]))
@@ -91,7 +94,7 @@ def game(a, f, vblanks, keys):
     try:
         image = unpack(f, w / 'disc'); hows = ['pc', 'int'] + (['arm'] if a.arm else [])
         with cf.ThreadPoolExecutor(3) as p: res = dict(zip(hows, p.map(lambda h: run(a, w / h, image, h, vblanks, keys), hows)))
-        rec, ref = shots(w / 'pc'), shots(w / 'int'); q = sum(300 <= n < min(QUIET, vblanks // 3) for n in range(300, QUIET, 60)); pairs = compare(rec[:q], ref[:q + 8]); r.update(res, differ=round(pairs[1][0], 1) if len(pairs) > 1 else 0, same_scenes=len(pairs))
+        rec, ref = shots(w / 'pc'), shots(w / 'int'); pairs = compare(rec[:res['pc']['quiet']], ref[:res['int']['quiet']]); r.update(res, differ=round(pairs[2][0], 1) if len(pairs) > 2 else 0, same_scenes=len(pairs))
         for h in hows:
             if res[h]['res'] != 'ok': r['bad'].append(f'{h}: {res[h]["res"]}')
             if h != 'int' and res[h]['fps'] < .4 * res['int']['fps'] - 1: r['bad'].append(f'{h}: {res[h]["fps"]} pictures/s at the end, interpreter {res["int"]["fps"]}')

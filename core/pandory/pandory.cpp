@@ -297,6 +297,7 @@ static void test_shot()
 			fprintf(f, "P6 %d %d 255\n", screen_width, screen_height);
 			for (int y = screen_height - 1; y >= 0; y--) for (int x = 0; x < screen_width; x++) fwrite(&px[(y * screen_width + x) * 4], 1, 3, f);
 			fclose(f);
+			printf("picture %d\n", n);
 		}
 	}
 }
