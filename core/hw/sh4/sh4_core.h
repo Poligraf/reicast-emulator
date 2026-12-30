@@ -32,6 +32,9 @@
 
 void UpdateFPSCR();
 bool UpdateSR();
+#ifdef TARGET_PANDORY
+void UpdateSR_fast();
+#endif
 
 union DoubleReg
 {

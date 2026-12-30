@@ -262,6 +262,30 @@ bool VramLockedWrite(u8* address)
 		return false;
 }
 
+#ifdef TARGET_PANDORY
+/* before a big write by the emulator itself: what the fault handler does for each page, for all of them at once */
+void vram_open(u32 start,u32 len)
+{
+	if (start>=VRAM_SIZE || !len) return;
+	if (len>VRAM_SIZE-start) len=VRAM_SIZE-start;
+	const u32 first=start/PAGE_SIZE,last=(start+len-1)/PAGE_SIZE;
+
+	vramlist_lock.Lock();
+	bool locked=false;
+	for (u32 page=first;page<=last;page++)
+	{
+		vector<vram_block*>& list=VramLocks[page];
+		if (list.empty()) continue;
+		locked=true;
+		for (size_t i=0;i<list.size();i++)
+			if (list[i]) libPvr_LockedBlockWrite(list[i],page*PAGE_SIZE);
+		list.clear();
+	}
+	if (locked) vram.UnLockRegion(first*PAGE_SIZE,(last-first+1)*PAGE_SIZE);
+	vramlist_lock.Unlock();
+}
+#endif
+
 //unlocks mem
 //also frees the handle
 void libCore_vramlock_Unlock_block(vram_block* block)

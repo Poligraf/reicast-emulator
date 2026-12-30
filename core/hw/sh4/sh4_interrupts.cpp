@@ -107,6 +107,22 @@ bool SRdecode()
 
 
 
+#ifdef TARGET_PANDORY
+/* UpdateSR for translated code. Games switch the interrupt level all the time (Space Channel 5: 3 percent of its time went into it) and seldom the register bank */
+void UpdateSR_fast()
+{
+	const u32 now=sr.status;
+	if (((now^old_sr.status)&(1u<<29)) || !(now&(1u<<30)))        //the bank changes, or user mode
+	{
+		UpdateSR();
+		return;
+	}
+	old_sr.status=now;
+	decoded_srimask=now&(1u<<28)?0:~InterruptLevelBit[now>>4&15];
+	recalc_pending_itrs();
+}
+#endif
+
 int UpdateINTC()
 {
 	if (!Sh4cntx.interrupt_pend)

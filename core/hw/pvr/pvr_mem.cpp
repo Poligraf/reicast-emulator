@@ -120,8 +120,17 @@ void YUV_Block8x8(u8* inuv,u8* iny, u8* out)
 	}
 }
 
+#ifdef TARGET_PANDORY
+void vram_open(u32 start,u32 len);
+#include "pandory/yuv_block.h"
+#endif
+
 INLINE void YUV_Block384(u8* in, u8* out)
 {
+#if defined(TARGET_PANDORY) && defined(__ARM_NEON__)
+	yuv_block384(in,out,YUV_x_size*2);
+	return;
+#endif
 	u8* inuv=in;
 	u8* iny=in+128;
 	u8* p_out=out;
@@ -135,6 +144,9 @@ INLINE void YUV_Block384(u8* in, u8* out)
 INLINE void YUV_ConvertMacroBlock(u8* datap)
 {
 	//do shit
+#ifdef TARGET_PANDORY
+	if (TA_YUV_TEX_CNT==0) vram_open(YUV_dest,YUV_x_size*YUV_y_size*2);	//a new picture
+#endif
 	TA_YUV_TEX_CNT++;
 
 	YUV_Block384((u8*)datap,vram.data + YUV_dest);

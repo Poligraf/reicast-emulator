@@ -2256,7 +2256,11 @@ void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op, bool staging,
 		case shop_sync_sr:
 		{
 			//must flush: SRS, SRT, r0-r7, r0b-r7b
+#ifdef TARGET_PANDORY
+			CALL((u32)UpdateSR_fast);
+#else
 			CALL((u32)UpdateSR);
+#endif
 			break;
 		}
 
