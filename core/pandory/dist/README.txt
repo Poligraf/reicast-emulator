@@ -1,9 +1,9 @@
 REICAST (DREAMCAST) FOR THE PANDORY DX
 ======================================
 The Dreamcast emulator reicast r7, from its OpenPandora version, for one or two
-players. This is a FIRST TEST BUILD: it has not been run on a cabinet yet. Four
-games were started on a PC (Marvel vs. Capcom 2, Crazy Taxi 2, Jet Set Radio,
-Unreal Tournament). No games or BIOS files are included.
+players. Played on the cabinet: Marvel vs. Capcom 2 and Crazy Taxi 2, both at full
+speed. Soulcalibur, Sonic Adventure 2, Jet Set Radio and Unreal Tournament were
+only started on a PC. No games or BIOS files are included.
 
 INSTALL
 1. Copy the folders "pandory" and "roms_pandory" to the root of your card.
@@ -53,9 +53,11 @@ FILES IT MAKES IN pandory/reicast/
 Saves are written while you play. End with QUIT, not by switching off.
 
 SPEED
-The Dreamcast is a lot of work for this chip. How fast it is on the cabinet is
-not known yet. The log says every two seconds how fast the game ran, what each
-of the four cores did and who waited for whom ("profile:" lines).
+On the cabinet Marvel vs. Capcom 2 and Crazy Taxi 2 run at 99 to 100 percent.
+Marvel shows 58 to 60 pictures a second in a fight, Crazy Taxi 52 to 54 of 60
+while driving (FRAME SKIP leaves out the rest). Other games may be slower. The
+log says every two seconds how fast the game ran and what each of the four
+cores did ("profile:" lines).
 
 SWITCHES, to compare (add in front of ./"$BIN_NAME" in
 roms_pandory/scripts/reicast.sh; everything is on unless switched off)

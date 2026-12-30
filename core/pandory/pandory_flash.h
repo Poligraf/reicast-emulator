@@ -52,6 +52,9 @@ static inline int pandory_flash_fix(unsigned char *flash, unsigned rtc) {
     }
     b[2] = rtc; b[3] = rtc >> 8; b[4] = rtc >> 16; b[5] = rtc >> 24;
     crc = fl_crc(b);
+#ifdef BREAK                                 /* the test's mutant: a block with a wrong CRC */
+    crc ^= 1;
+#endif
     b[62] = crc; b[63] = crc >> 8;
     return had;
 }

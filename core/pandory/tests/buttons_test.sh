@@ -1,7 +1,7 @@
 #!/bin/bash
 # Every cabinet button in a running game: key events with the cabinet's scancodes through SDL, checked at the console's pad (what the game reads),
-# in the menu and at the way out. PC build (build.sh pc). buttons_test.sh <reicast.elf> <a game> <work folder>. Mutants: MUT="29->27" (sed on nothing:
-# see README) are builds with one key changed; they must fail.
+# in the menu and at the way out. PC build (build.sh pc). buttons_test.sh <reicast.elf> <a game> <work folder>. Mutants are builds with one key
+# changed (see ../README.md); they must fail.
 E=$(realpath "$1"); G=$(realpath "$2"); W=$3; mkdir -p "$W"; W=$(realpath "$W"); ulimit -c 0
 exec python3 -I - "$E" "$G" "$W" <<'P'
 import os, re, subprocess, sys, concurrent.futures as cf
