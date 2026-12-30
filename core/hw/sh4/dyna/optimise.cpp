@@ -4,6 +4,7 @@
 	- constants and copies are carried forward, operations on constants are done here
 	- literals (mov.l @(disp,PC),Rn and other constants next to the code) become constants. This is safe because the
 	  pages they come from are write protected, see blockmanager.cpp
+	  A store in the block itself drops the block, but the rest of it still runs: what it may have changed is read then
 	- jsr/jmp to a constant become direct jumps, which are linked (the usual "mov.l func,Rn / jsr @Rn")
 	- results nobody reads are not computed
 	- a compare that decides the branch at the end of the block is moved there and stays in the CPU's flags. T is a
@@ -158,12 +159,38 @@ bool commutes(int op)
 	return op==shop_add || op==shop_and || op==shop_or || op==shop_xor || op==shop_test || op==shop_seteq;
 }
 
+//what the block has stored so far (Soulcalibur stores a variable and reads it back like a literal)
+struct Stores
+{
+	bool any;                                   //one that may have gone anywhere
+	vector<u32> at;                             //to known addresses, 8 bytes at most
+	Stores() : any(false) {}
+	void Add(const shil_opcode& op)
+	{
+		if (op.op!=shop_writem || !op.rs1.is_reg())
+		{
+			if (op.op!=shop_writem || !(op.rs3.is_null() || op.rs3.is_imm())) { any=true; return; }
+			const u32 addr=op.rs1._imm+(op.rs3.is_imm()?op.rs3._imm:0);
+			if (IsOnRam(addr)) at.push_back(addr&RAM_MASK);
+		}
+		else if (op.rs1._reg!=reg_r15 || !(op.rs3.is_null() || op.rs3.is_imm()))   //the stack is never where code is
+			any=true;
+	}
+	bool MayHit(u32 addr,u32 size) const
+	{
+		addr&=RAM_MASK;
+		for (size_t i=0;i<at.size();i++)
+			if (at[i]<addr+size && addr<at[i]+8) return true;
+		return any;
+	}
+};
+
 //a value next to the code
-bool fold_read(RuntimeBlockInfo* blk,shil_opcode& op,bool pc_relative)
+bool fold_read(RuntimeBlockInfo* blk,shil_opcode& op,bool pc_relative,const Stores& stores)
 {
 	const u32 size=op.flags&0x7f;
 	const u32 addr=op.rs1._imm;
-	if (!blk->guarded || size>4 || !op.rd.is_r32i() || !IsOnRam(addr) || (addr&(size-1)))
+	if (!blk->guarded || size>4 || !op.rd.is_r32i() || !IsOnRam(addr) || (addr&(size-1)) || stores.MayHit(addr,size))
 		return false;
 
 	if (!pc_relative)
@@ -185,11 +212,12 @@ void forward(RuntimeBlockInfo* blk)
 {
 	Ops& ops=blk->oplist;
 	Known k;
+	Stores stores;
 
 	for (size_t i=0;i<ops.size();i++)
 	{
 		shil_opcode& op=ops[i];
-		if (is_wall(op)) { k.Reset(); continue; }
+		if (is_wall(op)) { k.Reset(); if (op.op==shop_ifb) stores.Add(op); continue; }
 
 		const bool literal=op.op==shop_readm && op.rs1.is_imm();
 
@@ -273,9 +301,12 @@ void forward(RuntimeBlockInfo* blk)
 			else if (cb && op.rs3.is_reg()) op.rs3=imm(b);
 			if (op.rs3.is_imm() && op.rs3._imm==0) op.rs3=shil_param();
 			if (op.op==shop_readm && op.rs1.is_imm() && (popt.rec&REC_LITERALS))
-				fold_read(blk,op,literal);
+				fold_read(blk,op,literal,stores);
+			if (op.op==shop_writem) stores.Add(op);
 			break;
 		}
+
+		case shop_pref: stores.Add(op); break;      //may send a store queue
 
 		case shop_jdyn:
 			if (k.Const(op.rs1,a) && (popt.rec&REC_LITERALS) &&
