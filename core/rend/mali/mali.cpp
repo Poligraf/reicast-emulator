@@ -629,10 +629,11 @@ void mali_draw(Frame& f)
 	extern bool pandory_no_gl;
 	if (pandory_no_gl) return;
 	const u64 t0 = pandory_profiling ? pandory_ns() : 0;
+	upload(f);
+	if (!f.ctx) return;             /* nothing to draw: a picture into a texture (Crazy Taxi 2), or one that could not be read */
 	const rend_context& r = f.ctx->rend;
 	dc2s = screen_height / 480.0f;
 	offs_x = (screen_width - dc2s * 640) / 2 + 0.5f;
-	upload(f);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_vert);
 	glBufferData(GL_ARRAY_BUFFER, r.verts.bytes(), r.verts.head(), GL_STREAM_DRAW);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo_idx);
