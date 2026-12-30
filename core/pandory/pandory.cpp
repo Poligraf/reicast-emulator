@@ -125,10 +125,24 @@ void pandory_thread(const char* name, int core)
 
 static char speed_line[96];
 
+/* what a slice of the console's time holds for its processor, read by the translated code (ngen_arm.S) */
+#include "pandory/pandory_cpu.h"
+extern "C" { int sh4_slice = CPU_SLICE; }
+static CpuGov cpu_gov = CPU_GOV_START;
+static void cpu_set(int percent)
+{
+	static int was = 100;
+	sh4_slice = CPU_SLICE * percent / 100;
+	if (percent != was) printf("cpu: %d%%\n", percent);
+	was = percent;
+}
+
 void pandory_profile(double vbl, double sec, double speed)
 {
 	PandoryProf p = pprof;
 	memset(&pprof, 0, sizeof(pprof));
+	if (popt.cpu) { const CpuGov start = CPU_GOV_START; cpu_gov = start; cpu_set(popt.cpu); }
+	else if (vbl) cpu_set(cpu_step(&cpu_gov, speed, p.sh4_wait_snd / sec / 1e7, p.sh4_wait_disc / sec / 1e7));
 	snprintf(speed_line, sizeof(speed_line), "%3.0f%%  %2.0f SHOWN %2.0f DROPPED", speed, p.frames_gl / sec, p.frames_drop / sec);
 	if (!popt.profile || !vbl) return;
 	char cpu[160] = "";
@@ -158,7 +172,7 @@ void pandory_profile(double vbl, double sec, double speed)
 static const struct { const char* name; int PandoryOpt::*v; int lo, hi; } kOpt[] = {
 	{ "volume", &PandoryOpt::volume, 0, 100 }, { "buttons", &PandoryOpt::buttons, 0, PB_N - 1 }, { "stick", &PandoryOpt::stick, 0, PS_N - 1 },
 	{ "shadows", &PandoryOpt::shadows, 0, 1 }, { "sort", &PandoryOpt::sort, 0, 1 }, { "frameskip", &PandoryOpt::frameskip, 0, PF_N - 1 },
-	{ "show_speed", &PandoryOpt::show_speed, 0, 1 },
+	{ "show_speed", &PandoryOpt::show_speed, 0, 1 }, { "cpu", &PandoryOpt::cpu, 0, 100 },
 };
 static string opt_file(const string& name) { return get_writable_data_path("/settings/" + name + ".cfg"); }
 static void opt_load(const string& name)
@@ -194,6 +208,7 @@ void pandory_start(int, char**)
 	popt.volume = std::max(0, std::min(100, env_int("PANDORY_VOLUME", 100)));
 	popt.shadows = popt.sort = 1;
 	popt.frameskip = PF_AUTO;
+	popt.cpu = 0;
 	popt.ta_thread = env_int("PANDORY_TA_THREAD", 1);
 	popt.sound_thread = env_int("PANDORY_SOUND_THREAD", 1);
 	popt.disc_thread = env_int("PANDORY_DISC_THREAD", 1);
@@ -207,6 +222,7 @@ void pandory_start(int, char**)
 	printf("switches: ta thread %d, sound thread %d, disc thread %d, page smc %d, rec %d, fast sq %d, merge %d, pin %d, profile %d\n", popt.ta_thread,
 		popt.sound_thread, popt.disc_thread, popt.page_smc, popt.rec, popt.sq_fast, popt.merge, popt.pin, popt.profile);
 	opt_load("default");
+	if (getenv("PANDORY_CPU")) popt.cpu = std::max(0, std::min(100, env_int("PANDORY_CPU", 0)));
 	if (getenv("PANDORY_FRAMESKIP")) popt.frameskip = std::max(0, std::min(PF_N - 1, env_int("PANDORY_FRAMESKIP", PF_AUTO)));
 }
 
@@ -224,8 +240,9 @@ void pandory_game_opened(const char* path)
 		game_name = s == string::npos ? dir : dir.substr(s + 1);
 	}
 	opt_load(game_name);
-	printf("game: %s (volume %d, buttons %d, stick %d, shadows %d, sort %d, frame skip %d)\n", game_name.c_str(), popt.volume, popt.buttons,
-		popt.stick, popt.shadows, popt.sort, popt.frameskip);
+	printf("game: %s (volume %d, buttons %d, stick %d, shadows %d, sort %d, frame skip %d, cpu %d)\n", game_name.c_str(), popt.volume, popt.buttons,
+		popt.stick, popt.shadows, popt.sort, popt.frameskip, popt.cpu);
+	if (popt.cpu) cpu_set(popt.cpu);
 }
 
 /* ---- window: made on the main thread. Its GL context is made on the gl thread and never leaves it: on this device a
@@ -725,7 +742,7 @@ void dc_stop();
 void spg_pause_over();
 static void menu()
 {
-	enum { M_RESUME, M_VOLUME, M_BUTTONS, M_STICK, M_SKIP, M_SHADOWS, M_SORT, M_SPEED, M_LIST, M_QUIT, M_N };
+	enum { M_RESUME, M_VOLUME, M_BUTTONS, M_STICK, M_SKIP, M_SHADOWS, M_SORT, M_CPU, M_SPEED, M_LIST, M_QUIT, M_N };
 	static const char* const buttons[] = { "NORMAL", "FIGHTING", "DRIVING" };
 	static const char* const pad[][2] = {
 		{ "A  B  C  D  E  F", "A  B  X  Y  L  R" }, { "A  B  C  D  E  F", "X  Y  L  A  B  R" }, { "A  B  C  D  E  F", "R  L  A  B  X  Y" } };
@@ -747,6 +764,7 @@ static void menu()
 		snprintf(v[M_SKIP], 40, "FRAME SKIP    %s", skip[popt.frameskip]);
 		snprintf(v[M_SHADOWS], 40, "SHADOWS       %s", popt.shadows ? "ON" : "OFF");
 		snprintf(v[M_SORT], 40, "TRANSPARENCY  %s", popt.sort ? "EXACT" : "FAST");
+		snprintf(v[M_CPU], 40, "KEEP FULL SPEED  %s", popt.cpu ? "OFF" : "ON");
 		snprintf(v[M_SPEED], 40, "SHOW SPEED    %s", popt.show_speed ? "ON" : "OFF");
 		snprintf(v[M_LIST], 40, "BACK TO THE GAME LIST");
 		snprintf(v[M_QUIT], 40, "QUIT");
@@ -772,6 +790,7 @@ static void menu()
 		if (at == M_SKIP) popt.frameskip = (popt.frameskip + PF_N + d) % PF_N;
 		if (at == M_SHADOWS) popt.shadows ^= 1;
 		if (at == M_SORT) popt.sort ^= 1;
+		if (at == M_CPU) { popt.cpu = popt.cpu ? 0 : 100; cpu_set(popt.cpu ? popt.cpu : cpu_gov.now); }
 		if (at == M_SPEED) popt.show_speed ^= 1;
 		if (k == K_1 && (at == M_LIST || at == M_QUIT))
 		{

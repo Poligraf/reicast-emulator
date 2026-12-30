@@ -38,6 +38,9 @@ void ngen_FailedToFindBlock_internal() {
 
 void(*ngen_FailedToFindBlock)() = &ngen_FailedToFindBlock_internal;
 
+#ifdef TARGET_PANDORY
+extern "C" int sh4_slice;
+#endif
 void ngen_mainloop(void* v_cntx)
 {
 	Sh4RCB* ctx = (Sh4RCB*)((u8*)v_cntx - sizeof(Sh4RCB));
@@ -45,7 +48,11 @@ void ngen_mainloop(void* v_cntx)
 	cycle_counter = 0;
 
 	while (sh4_int_bCpuRun) {
+#ifdef TARGET_PANDORY
+		cycle_counter = sh4_slice;
+#else
 		cycle_counter = SH4_TIMESLICE;
+#endif
 		do {
 			DynarecCodeEntryPtr rcb = bm_GetCode(ctx->cntx.pc);
 			rcb();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """translator_test.py ELF BIOSDIR GAME WORK [--seeds 1-6] [--tests 2500] [--other ELF2] [--sdk /opt/pandorydx]: thousands of random pieces of SH4 code through the
-ARM translator under qemu and through the exact interpreter; all registers and 2 MB of memory must be the same (two NaNs count as the same).
+ARM translator under qemu and through the exact interpreter; all registers and 1 MB of memory must be the same (two NaNs count as the same).
 --other: the same with the approximating operations as well, against another build of the translator, bit for bit.
 ELF: build.sh arm --out DIR CXX="...arm-linux-gnueabihf-g++ -DREC_TEST". GAME: any disc, it is not started. BREAK=<n> in the environment changes one
 instruction of the translator's program only, in piece n: the test must find it."""

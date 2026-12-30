@@ -23,7 +23,9 @@ The build always starts from the beginning, because the Makefile does not see ch
   interpreter's, and memory cards over two starts.
 * `library_test.py <games> <work folder> --bios DIR --pc ELF [--arm ELF]`: plays every game of a folder for four minutes with the same
   made-up button presses, unattended, and lists crashes, hangs, empty screens and scenes that look different from the interpreter's.
-* `startkey_test.c`, `flash_test.c`, `cue_test.cpp`, `disc_test.cpp`, `texconv_test.cpp`: the first lines of each file say how to build
+* `translator_test.py <arm reicast.elf built with -DREC_TEST> <BIOS folder> <any disc> <work folder>`: random SH4 code through the ARM translator under
+  qemu and through the interpreter; every register and 1 MB of memory must agree. Run it after every change in `core/rec-ARM` and `core/hw/sh4/dyna`.
+* `startkey_test.c`, `flash_test.c`, `cpu_test.c`, `yuv_test.cpp`, `cue_test.cpp`, `disc_test.cpp`, `texconv_test.cpp`: the first lines of each file say how to build
   it, and most also name the `-D` switch that must make it fail.
 
 ## Controls

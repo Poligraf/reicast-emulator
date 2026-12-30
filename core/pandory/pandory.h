@@ -25,6 +25,7 @@ struct PandoryOpt
 	int sort;           /* transparency: 0 by strip, 1 by triangle */
 	int frameskip;      /* PF_ */
 	int show_speed;
+	int cpu;            /* the console's processor, percent; 0: automatic, pandory_cpu.h. The menu knows 0 and 100, PANDORY_CPU the rest */
 	/* environment, for comparisons on the device */
 	bool ta_thread, sound_thread, disc_thread, sq_fast, merge, profile, pin;
 	int rec;            /* recompiler, REC_ */

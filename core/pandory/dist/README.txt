@@ -1,8 +1,9 @@
 REICAST (DREAMCAST) FOR THE PANDORY DX
 ======================================
 The Dreamcast emulator reicast r7, from its OpenPandora version, for one or two
-players. Six games were tried on the cabinet: Marvel vs. Capcom 2, Crazy Taxi 2,
-Soulcalibur, Sonic Adventure 2, Jet Set Radio and Unreal Tournament (see SPEED).
+players. Eight games were tried on the cabinet: Marvel vs. Capcom 2, Crazy Taxi 2,
+Soulcalibur, Sonic Adventure 2, Jet Set Radio, Unreal Tournament, Shenmue
+(disc 1) and Space Channel 5 (see SPEED).
 No games or BIOS files are included.
 
 INSTALL
@@ -40,6 +41,10 @@ THE MENU (1 + 2)
                   never two in a row
   SHADOWS         OFF is faster in games that use them
   TRANSPARENCY    FAST sorts less exactly
+  KEEP FULL SPEED ON: when a game is too heavy, the emulator lets the console's
+                  processor wait less or do a little less, by itself, so that
+                  the game and its music keep their speed. Games that run at
+                  full speed anyway are left alone. OFF if a game acts up
   SHOW SPEED      percent of the real speed, pictures shown and left out
   BACK TO THE GAME LIST, QUIT
 These are kept for each game.
@@ -54,12 +59,15 @@ FILES IT MAKES IN pandory/reicast/
 Saves are written while you play. End with QUIT, not by switching off.
 
 SPEED, on the cabinet (100 percent = as fast as the console)
-  Marvel vs. Capcom 2   99 to 100 percent, 58 to 60 pictures a second in a fight
+  Marvel vs. Capcom 2   99 to 100 percent, 59 to 60 pictures a second in a fight
   Soulcalibur           99 to 100 percent, about 48 of 60 pictures in a fight
-  Crazy Taxi 2          99 to 100 percent, 52 to 54 of 60 pictures
-  Sonic Adventure 2     99 percent, 37 to 46 of 60 pictures in the first level
+  Crazy Taxi 2          99 to 100 percent, 41 to 60 of 60 pictures
+  Sonic Adventure 2     98 to 100 percent, 36 to 40 of 60 in the first level
   Jet Set Radio         99 to 100 percent, 30 pictures (the game has no more)
-  Unreal Tournament     100 percent in small rooms, 52 to 76 in open places
+  Space Channel 5       99 to 100 percent, 30 pictures (the game has no more)
+  Shenmue               97 to 100 percent in the house, 24 to 30 pictures
+  Unreal Tournament     95 to 100 percent in most of a match, 80 to 90 in the
+                        heaviest places
 Other games may be slower. FRAME SKIP leaves out the missing pictures. The log
 says every two seconds how fast the game ran and what each of the four cores
 did ("profile:" lines).

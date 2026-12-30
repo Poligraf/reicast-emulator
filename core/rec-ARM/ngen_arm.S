@@ -157,9 +157,11 @@ push { r4-r12,lr }
 	.global CSYM(intc_sched_fast)
 	HIDDEN(intc_sched_fast)
 CSYM(intc_sched_fast):
+	ldr r3,=CSYM(sh4_slice)		@what a slice of the console's time holds: less with a slower processor (pandory.cpp)
 	ldr r0,[r8,#-152]
-	add r9,r9,#SH4_TIMESLICE
+	ldr r3,[r3]
 	subs r1,r0,#SH4_TIMESLICE
+	add r9,r9,r3
 	bmi 1f
 	ldr r2,[r8,#-148]
 	str r1,[r8,#-152]
@@ -167,7 +169,7 @@ CSYM(intc_sched_fast):
 	bxeq lr
 	mov r4,lr
 	b do_iter
-1:	sub r9,r9,#SH4_TIMESLICE	@as it was
+1:	sub r9,r9,r3			@as it was
 #endif
 
 	@this code is here for fall-through behavior of do_iter
@@ -176,6 +178,10 @@ CSYM(intc_sched_fast):
 CSYM(intc_sched):        @ next_pc _MUST_ be on ram
 #if HOST_OS == OS_DARWIN
     add r11,r11,#SH4_TIMESLICE
+#elif defined(TARGET_PANDORY)
+	ldr r3,=CSYM(sh4_slice)
+	ldr r3,[r3]
+	add r9,r9,r3
 #else
     add r9,r9,#SH4_TIMESLICE
 #endif
@@ -206,6 +212,7 @@ CSYM(no_update):              @ next_pc _MUST_ be on r4 *R4 NOT R0 anymore*
 	ubfx r1,r4,#1,#23
 #endif
 	ldr pc,[r2,r1,lsl #2]
+	.ltorg
 
 	@bic r1,r4,#0xFF000000
 	@ldr pc,[r2,r1,lsl #1]
