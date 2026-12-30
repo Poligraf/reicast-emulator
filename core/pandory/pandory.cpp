@@ -801,6 +801,9 @@ static void test_dump()
 
 void pandory_poll()
 {
+#ifdef REC_TEST
+	void sh4test_poll(); sh4test_poll();
+#endif
 	test_dump();
 	test_keys();
 	int k;

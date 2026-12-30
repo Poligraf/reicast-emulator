@@ -130,4 +130,34 @@ void rectest_block(RuntimeBlockInfo* blk)
 	op.rs3=shil_param(FMT_IMM,0xFFFF);
 	blk->oplist.insert(blk->oplist.begin(),op);
 }
+
+/* PANDORY_SH4TEST=<program>:<results>: runs a made-up program (tests/translator_test.py) in place of a game: loaded to 8C010000, it sets the
+ * word at 8C00FF00 when it is through; then the 4 MB from 8C200000 go into the file. The same program with Dynarec.Enabled=0 is the reference. */
+#include "hw/sh4/sh4_mem.h"
+#include <unistd.h>
+static std::string test_out;
+void sh4test_start()
+{
+	const char* e=getenv("PANDORY_SH4TEST");
+	if (!e || !strchr(e,':')) return;
+	test_out=strchr(e,':')+1;
+	FILE* f=fopen(std::string(e,strchr(e,':')-e).c_str(),"rb");
+	if (!f) die("no test program");
+	const u32 n=fread(GetMemPtr(0x8C010000,4),1,15*1024*1024,f);
+	fclose(f);
+	WriteMem32(0x8C00FF00,0);
+	next_pc=0x8C010000;
+	sr.SetFull(0x400000F0); UpdateSR();
+	fpscr.full=0x00040001; UpdateFPSCR();
+	printf("sh4test: %u bytes\n",n);
+}
+void sh4test_poll()
+{
+	if (test_out.empty() || ReadMem32(0x8C00FF00)!=0x600DF00D) return;
+	FILE* f=fopen(test_out.c_str(),"wb");
+	fwrite(GetMemPtr(0x8C200000,4),1,4*1024*1024,f);
+	fclose(f);
+	printf("sh4test: done\n"); fflush(0);
+	_exit(0);
+}
 #endif

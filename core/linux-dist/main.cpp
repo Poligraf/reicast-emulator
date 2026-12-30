@@ -460,6 +460,9 @@ int main(int argc, wchar* argv[])
 		if (rv == 0)
 		{
 			pandory_thread("sh4", 0);       /* after SDL has started its sound thread, which would inherit the core */
+#ifdef REC_TEST
+			void sh4test_start(); sh4test_start();
+#endif
 			dc_run();
 		}
 		dc_term();
