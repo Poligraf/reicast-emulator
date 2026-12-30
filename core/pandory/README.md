@@ -19,6 +19,8 @@ The build always starts from the beginning, because the Makefile does not see ch
 * `buttons_test.sh <pc reicast.elf> <a game> <work folder>`: every cabinet button in a running game, the menu and the way out.
   Needs a game of your own, and for some games your BIOS files in each work folder's `data/`. To see it fail, change one key in
   the table in `pandory.cpp` (B to `K_3`, or leave E out), build again and run it.
+* `soulcalibur_test.sh <pc reicast.elf> <your Soulcalibur> <folder with the BIOS files> <work folder>`: the translator's text against the
+  interpreter's, and memory cards over two starts.
 * `startkey_test.c`, `flash_test.c`, `cue_test.cpp`, `disc_test.cpp`, `texconv_test.cpp`: the first lines of each file say how to build
   it, and most also name the `-D` switch that must make it fail.
 

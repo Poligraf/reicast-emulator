@@ -313,9 +313,38 @@ struct maple_sega_vmu: maple_base
 
 			verify(rv == Z_OK);
 			verify(dec_sz == sizeof(flash_data));
+#ifdef TARGET_PANDORY
+			save_all();
+#endif
 		}
+#ifdef TARGET_PANDORY
+		else if (flash_data[255*512] != 0x55)
+		{
+			//older versions kept the formatting of a new card in memory only, and just the blocks a game wrote in the file
+			printf("vmu %s: the file lacks the card's formatting, repaired\n",logical_port);
+			static u8 empty[128*1024];
+			uLongf dec_sz = sizeof(empty);
+			verify(uncompress(empty, &dec_sz, vmu_default, sizeof(vmu_default)) == Z_OK && dec_sz == sizeof(empty));
+			for (u32 b=0;b<sizeof(flash_data);b+=512)
+			{
+				u32 i=0;
+				while (i<512 && !flash_data[b+i]) i++;
+				if (i==512) memcpy(flash_data+b,empty+b,512);
+			}
+			save_all();
+		}
+#endif
 
 	}
+#ifdef TARGET_PANDORY
+	void save_all()
+	{
+		if (!file) return;
+		fseek(file,0,SEEK_SET);
+		if (fwrite(flash_data,sizeof(flash_data),1,file)!=1 || fflush(file))
+			printf("vmu %s: cannot be saved\n",logical_port);
+	}
+#endif
 	virtual ~maple_sega_vmu()
 	{
 		if (file) fclose(file);
