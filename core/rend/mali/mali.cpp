@@ -248,7 +248,7 @@ static const char* const kVs =
 	"#ifdef LINZ\n"
 	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,depth.x*2.0+depth.y*w,w);\n"
 	"#else\n"
-	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,(2.0*sqrt(in_pos.z*depth.x)-1.0)*w,w);\n"
+	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,(2.0*sqrt(min(in_pos.z*depth.x,0.9998))-1.0)*w,w);\n"
 	"#endif\n"
 	"#ifdef ZQ\n"
 	"	gl_Position.z=floor((gl_Position.z/w)*ZQ+0.5)/ZQ*w;\n"
@@ -447,6 +447,23 @@ static void set_uniforms(const rend_context& r)
 	memset(&u, 0, sizeof(u));
 	float zmax = r.fZ_max;
 	if (!(zmax >= 0) || zmax > 1024 * 1024) zmax = 10 * 1024;
+	static const bool say = getenv("PANDORY_ZLOG") != NULL;
+	if (say && popt.shadows && r.modtrig.used())
+	{
+		/* the shadow volumes are not in fZ_max, and the game puts corners far nearer than any polygon (JSR: half of them, at 100000):
+		 * they lay outside the depth range, the volume was cut and shadows came out in the wrong places. The vertex shader clamps them (kVs) */
+		const float* m = (const float*)r.modtrig.head();
+		const u32 n = r.modtrig.used() * 3;
+		float top = zmax;
+		u32 over = 0, behind = 0;
+		for (u32 i = 0; i < n; i++)
+		{
+			const float z = m[i * 3 + 2];
+			if (z > zmax && z < 4194304.0f) { over++; if (z > top) top = z; }
+			if (!(z > 0)) behind++;
+		}
+		if ((over || behind)) printf("modvol: %u of %u corners beyond zmax %g (top %g), %u at or behind the eye\n", over, n, zmax, top, behind);
+	}
 	zmax *= 1.001f;
 	float sx = g.scale_x, sy = g.scale_y;
 	if (g.pixel_double) sx *= 0.5f;
