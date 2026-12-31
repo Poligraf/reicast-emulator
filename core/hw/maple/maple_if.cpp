@@ -83,7 +83,11 @@ void maple_SB_MDEN_Write(u32 addr, u32 data)
 
 	if ((data & 0x1)==0  && SB_MDST)
 	{
+#ifdef TARGET_PANDORY
+		printf("maple: DMA stopped by the game\n");    /* Shenmue, when the lid opens; the transfer that runs still ends */
+#else
 		die("Maple DMA abort ?\n");
+#endif
 	}
 }
 

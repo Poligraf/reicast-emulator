@@ -46,6 +46,10 @@ THE MENU (1 + 2)
                   the game and its music keep their speed. Games that run at
                   full speed anyway are left alone. OFF if a game acts up
   SHOW SPEED      percent of the real speed, pictures shown and left out
+  DISC            only for games with several discs: choose the disc with left
+                  and right, A puts it in. The game sees the lid open and close;
+                  some go to the Dreamcast's own menu then: choose Play there.
+                  Name the files alike: "Shenmue (Disc 1)", "Shenmue (Disc 2)"
   BACK TO THE GAME LIST, QUIT
 These are kept for each game.
 

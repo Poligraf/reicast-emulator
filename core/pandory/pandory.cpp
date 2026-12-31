@@ -1,5 +1,6 @@
 /* pandory.cpp: window, cabinet controls, menu, game list, crash note and profile of the Pandory DX port (pandory.h) */
 #include "pandory.h"
+#include "disc_set.h"
 #include "pandory_startkey.h"
 #include "pandory_flash.h"
 #include "cfg/cfg.h"
@@ -31,6 +32,7 @@ static SDL_Window* window;
 static SDL_GLContext context;
 static string disc_wrong;       /* why the last image could not be opened */
 static bool picked;             /* the game came from the list */
+static string game_path;        /* the picture file that is in the drive */
 static string game_name;        /* the picture file's name without folder and ending; names the settings file */
 
 u64 pandory_ns()
@@ -229,6 +231,7 @@ void pandory_start(int, char**)
 void pandory_game_opened(const char* path)
 {
 	const char* b = strrchr(path, '/');
+	game_path = path;
 	game_name = b ? b + 1 : path;
 	const size_t dot = game_name.rfind('.');
 	if (dot != string::npos && dot) game_name.resize(dot);
@@ -624,10 +627,20 @@ static void find_games(const string& dir, int depth, vector<GameFile>& out)
 	if (depth < 3) for (size_t i = 0; i < sub.size(); i++) find_games(dir + "/" + sub[i], depth + 1, out);
 }
 
-bool pandory_pick_game(char* path, int size)
+static string games_dir()
 {
 	const char* env = getenv("PANDORY_GAMES");
-	const string dir = env && *env ? env : get_writable_data_path("/games");
+	return env && *env ? env : get_writable_data_path("/games");
+}
+static void remember_game(const string& path)
+{
+	mkdir(get_writable_data_path("/settings").c_str(), 0755);
+	if (FILE* f = fopen(get_writable_data_path("/settings/last_game.txt").c_str(), "w")) { fprintf(f, "%s\n", path.c_str()); fclose(f); }
+}
+
+bool pandory_pick_game(char* path, int size)
+{
+	const string dir = games_dir();
 	vector<GameFile> g;
 	find_games(dir, 0, g);
 	std::sort(g.begin(), g.end());
@@ -680,8 +693,7 @@ bool pandory_pick_game(char* path, int size)
 		if (k == K_2 || exit_wanted) { exit_wanted = true; return false; }
 		SDL_Delay(15);
 	}
-	mkdir(get_writable_data_path("/settings").c_str(), 0755);
-	if (FILE* f = fopen(last_file.c_str(), "w")) { fprintf(f, "%s\n", g[at].path.c_str()); fclose(f); }
+	remember_game(g[at].path);
 	Page p;
 	memset(&p, 0, sizeof(p));
 	line(p, 12, 1, "  LOADING");
@@ -738,6 +750,31 @@ static int step_volume(int v, int dir)
 	for (int i = ARRAY_SIZE(s) - 1; i >= 0; i--) if (s[i] < v) return s[i];
 	return 0;
 }
+/* ---- another disc of the same game: the lid opens, a moment later it closes over the new disc (as a hand would do it) ---- */
+static string disc_next;
+static int disc_wait;
+static vector<GameFile> disc_set()              /* the game's discs, the one in the drive included; empty: it has only one */
+{
+	vector<GameFile> all, set;
+	find_games(games_dir(), 0, all);
+	for (size_t i = 0; i < all.size(); i++) if (all[i].path == game_path || disc_sibling(all[i].name, game_name)) set.push_back(all[i]);
+	std::sort(set.begin(), set.end());
+	if (set.size() < 2) set.clear();
+	return set;
+}
+void pandory_lid(const char* image);
+static void disc_poll()
+{
+	if (!disc_wait || --disc_wait) return;
+	printf("disc: in the drive now: %s\n", disc_next.c_str());
+	pandory_lid(disc_next.c_str());
+	const PandoryOpt keep = popt;               /* what was chosen for the first disc goes on */
+	pandory_game_opened(disc_next.c_str());
+	popt = keep;
+	opt_save(game_name);
+	remember_game(disc_next);
+}
+
 void dc_stop();
 void spg_pause_over();
 static void menu()
@@ -749,7 +786,10 @@ static void menu()
 	static const char* const stick[] = { "PAD AND STICK", "PAD", "ANALOG STICK" };
 	static const char* const skip[] = { "OFF", "AUTO", "EVERY SECOND" };
 	const PandoryOpt before = popt;
-	int at = 0;
+	const vector<GameFile> discs = disc_set();
+	int at = 0, disc = 0;
+	for (size_t i = 0; i < discs.size(); i++) if (discs[i].path == (disc_wait ? disc_next : game_path)) disc = i;
+	const int disc_was = disc, items = M_N + !discs.empty();      /* the last line is the disc */
 	keys_reset();
 	printf("menu: open\n");
 	for (;;)
@@ -770,6 +810,11 @@ static void menu()
 		snprintf(v[M_QUIT], 40, "QUIT");
 		line(p, 1, 3, "  %.36s", game_name.c_str());
 		for (int i = 0; i < M_N; i++) line(p, 4 + i + (i > 0) + (i > M_SPEED), i == at ? 2 : 0, "%s%s", i == at ? " > " : "   ", v[i]);
+		if (!discs.empty())
+		{
+			string r;
+			line(p, 17, at == M_N ? 2 : 0, "%sDISC          %d%s", at == M_N ? " > " : "   ", disc_number(discs[disc].name, r), disc == disc_was ? "" : "  A PUTS IT IN");
+		}
 		line(p, 19, 0, "   CABINET    %s", pad[popt.buttons][0]);
 		line(p, 20, 0, "   DREAMCAST  %s", pad[popt.buttons][1]);
 		line(p, 25, 3, "  A CHOOSE  B BACK  LEFT RIGHT CHANGE");
@@ -778,12 +823,22 @@ static void menu()
 		test_keys();
 		const int k = read_keys(true);
 		int d = k == K_RIGHT || k == K_1 ? 1 : k == K_LEFT ? -1 : 0;
-		if (k == K_UP) at = (at + M_N - 1) % M_N;
-		if (k == K_DOWN) at = (at + 1) % M_N;
+		if (k == K_UP) at = (at + items - 1) % items;
+		if (k == K_DOWN) at = (at + 1) % items;
 		if (exit_wanted) { dc_stop(); break; }
 		if (k == K_2 || k == K_SELECT) break;
 		if (!d) continue;
 		if (at == M_RESUME && k == K_1) break;
+		if (at == M_N && k == K_1)
+		{
+			if (disc == disc_was) continue;
+			disc_next = discs[disc].path;
+			disc_wait = 90;                     /* vblanks with the lid open */
+			printf("disc: lid open\n");
+			pandory_lid(NULL);
+			break;
+		}
+		if (at == M_N) disc = (disc + (int)discs.size() + d) % (int)discs.size();
 		if (at == M_VOLUME) popt.volume = step_volume(popt.volume, d);
 		if (at == M_BUTTONS) popt.buttons = (popt.buttons + PB_N + d) % PB_N;
 		if (at == M_STICK) popt.stick = (popt.stick + PS_N + d) % PS_N;
@@ -827,6 +882,7 @@ void pandory_poll()
 	test_keys();
 	int k;
 	while ((k = read_keys(false)) >= 0) if (k == K_SELECT) menu();
+	disc_poll();
 	if (exit_wanted) dc_stop();
 	pads_latch();
 }

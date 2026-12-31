@@ -321,6 +321,24 @@ bool DiscSwap(u32 fileflags)
 }
 #endif
 
+#ifdef TARGET_PANDORY
+/* the menu's disc change, on the console's thread: NULL opens the lid, a name closes it over this image */
+void pandory_lid(const char* image)
+{
+	if (!image)
+	{
+		TermDrive();
+		NullDriveDiscType=Open;
+	}
+	else
+		InitDrive_((wchar*)image);              /* fails: no disc in the drive, the menu can try again */
+	gd_setdisc();
+	sns_asc=image && !disc ? 0x29 : 0x28;       /* the disc may have changed */
+	sns_ascq=0x00;
+	sns_key=0x6;
+}
+#endif
+
 void TermDrive()
 {
 #ifdef TARGET_PANDORY
