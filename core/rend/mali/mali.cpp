@@ -78,6 +78,7 @@ static void make_draw(Draw& d, const PolyParam& p, int type, bool sorted)
 	d.cull = p.isp.CullMode < 2 ? 0 : p.isp.CullMode;
 	d.depth = sorted || type == ListType_Punch_Through ? 6 : p.isp.DepthMode;
 	d.zwrite = !sorted && !p.isp.ZWriteDis;
+	d.shadow = p.pcw.Shadow;
 }
 
 static void make_list(std::vector<Draw>& out, const List<PolyParam>& l, const u16* idx, int type, bool sorted)
@@ -476,7 +477,9 @@ static void set_uniforms(const rend_context& r)
 }
 
 /* what the context is set to; valid within one frame */
-static struct { u32 tex, clip; int prog, blend, cull, depth, zwrite, clip_out; } st;
+static struct { u32 tex, clip; int prog, blend, cull, depth, zwrite, clip_out, shadow; } st;
+static bool stencil_marks;           /* the opaque list marks the pixels that take a shadow (bit 7) */
+static bool shadow_all;              /* PANDORY_SHADOW_ALL=1: every opaque pixel takes it, as before */
 
 static void scissor(u32 clip)
 {
@@ -546,6 +549,12 @@ static void draw_list(const std::vector<Draw>& l, u32 skip, u32 mode)
 		}
 		if (st.depth != d.depth) { st.depth = d.depth; glDepthFunc(kDepth[d.depth]); }
 		if (st.zwrite != d.zwrite) { st.zwrite = d.zwrite; glDepthMask(d.zwrite); }
+		if (stencil_marks && st.shadow != d.shadow)
+		{
+			st.shadow = d.shadow;
+			const u32 ref = d.shadow || shadow_all ? 0x80 : 0;
+			glStencilFunc(GL_ALWAYS, ref, 0x80);
+		}
 		glDrawElements(mode, d.count, GL_UNSIGNED_SHORT, (void*)(unat)(d.first * 2));
 	}
 	pprof.draws += l.size() - std::min((u32)l.size(), skip);
@@ -688,8 +697,11 @@ void mali_draw(Frame& f)
 	}
 	else glDisable(GL_STENCIL_TEST);
 	st.tex = ~0u; st.clip = 0;
-	st.prog = st.blend = st.cull = st.depth = st.zwrite = -1;
+	st.prog = st.blend = st.cull = st.depth = st.zwrite = st.shadow = -1;
+	stencil_marks = mod;
+	shadow_all = getenv("PANDORY_SHADOW_ALL") != NULL;
 	draw_list(f.op, bg ? 1 : 0, GL_TRIANGLE_STRIP);
+	stencil_marks = false;
 	if (mod) shadows(r);
 	draw_list(f.pt, 0, GL_TRIANGLE_STRIP);
 	if (f.sorted) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo_tris);

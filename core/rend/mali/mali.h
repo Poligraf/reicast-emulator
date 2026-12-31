@@ -36,11 +36,11 @@ struct Draw
 	u16 prog;
 	u8 sampler;                         /* bits: 0 clamp u, 1 flip u, 2 clamp v, 3 flip v, 4 filter, 5 mipmaps */
 	u8 blend;                           /* src | dst << 3 */
-	u8 cull, depth, zwrite, clip_out;
+	u8 cull, depth, zwrite, clip_out, shadow;   /* shadow: the polygon takes the modifier volumes' shadow */
 	bool same(const Draw& o) const
 	{
 		return tex == o.tex && clip == o.clip && prog == o.prog && sampler == o.sampler && blend == o.blend && cull == o.cull
-			&& depth == o.depth && zwrite == o.zwrite && clip_out == o.clip_out;
+			&& depth == o.depth && zwrite == o.zwrite && clip_out == o.clip_out && shadow == o.shadow;
 	}
 };
 
