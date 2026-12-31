@@ -79,6 +79,7 @@ static void make_draw(Draw& d, const PolyParam& p, int type, bool sorted)
 	d.depth = sorted || type == ListType_Punch_Through ? 6 : p.isp.DepthMode;
 	d.zwrite = !sorted && !p.isp.ZWriteDis;
 	d.shadow = p.pcw.Shadow;
+	d.near_part = p.tileclip >> 27 & 1;
 }
 
 static void make_list(std::vector<Draw>& out, const List<PolyParam>& l, const u16* idx, int type, bool sorted)
@@ -162,6 +163,108 @@ static void sort_strips(rend_context& r)
 	std::stable_sort(p, p + n, by_z);
 }
 
+/* The depth buffer must get a straight-line function of 1/w: only that stays right between the corners of a polygon (a square root bent
+ * large grounds through each other and moved the shadows on them). But one near thing, such as the score at 1/w = 7 over a street below
+ * 0.1, leaves the street a few percent of the range, too little for the Mali. So: where the polygons leave a wide gap, those in front
+ * of it get the last eighth of the range for themselves and the scene the rest. Marked in bit 27 of tileclip, which the console does not use. */
+static void split_depth(Frame& f, rend_context& r)
+{
+	struct Span { float lo, hi; PolyParam* p; bool plane, shadow; };
+	static std::vector<Span> s;
+	const Vertex* v = r.verts.head();
+	const u16* idx = r.idx.head();
+	List<PolyParam>* const l[3] = { &r.global_param_op, &r.global_param_pt, &r.global_param_tr };
+	u32 all = 0;
+	s.clear();
+	for (int k = 0; k < 3; k++)
+		for (int i = 0; i < l[k]->used(); i++)
+		{
+			PolyParam& p = l[k]->head()[i];
+			p.tileclip &= ~(1u << 27);
+			if (p.count <= 2) continue;
+			Span x = { 1e30f, 0, &p, k == 0 && i == 0, k == 0 && p.pcw.Shadow };      /* the first is the background plane */
+			for (u32 n = 0; n < p.count; n++)
+			{
+				const float z = v[idx[p.first + n]].z;
+				if (z < 1048576.0f) { if (z < x.lo) x.lo = z; if (z > x.hi) x.hi = z; }
+			}
+			if (x.hi <= 0) continue;
+			s.push_back(x); all += !x.plane;
+		}
+	float zmax = r.fZ_max;
+	if (!(zmax >= 0) || zmax > 1048576.0f) zmax = 10 * 1024;
+	f.z_scene = f.z_max = zmax;
+	struct Nearer { bool operator()(const Span& a, const Span& b) const { return a.hi > b.hi; } };
+	std::sort(s.begin(), s.end(), Nearer());
+	if (!s.empty()) f.z_scene = f.z_max = s[0].hi;     /* fZ_max is never below 1 */
+	float lo = 1e30f, best = 4;                         /* a gap below a factor of 4 is not worth it */
+	u32 cut = 0, seen = 0;
+	for (u32 i = 0; i < s.size(); i++)
+	{
+		if (i && !s[i].plane && s[i].hi * best < lo) { best = lo / s[i].hi; cut = i; }
+		seen += !s[i].plane;
+		if (s[i].plane || seen * 2 > all || (s[i].shadow && r.modtrig.used())) break;      /* this is the scene, all behind it too */
+		lo = std::min(lo, s[i].lo);
+	}
+	static const bool off = getenv("PANDORY_ONE_DEPTH") != NULL, say = getenv("PANDORY_ZLOG") != NULL;
+	if (cut && !off)
+	{
+		f.z_scene = s[cut].hi;
+		for (u32 i = 0; i < cut; i++) s[i].p->tileclip |= 1u << 27;
+	}
+	if (say) printf("depth: scene to %g, all to %g, %u of %u polygons near, %d volume triangles\n", f.z_scene, f.z_max, off ? 0 : cut, (u32)s.size(), r.modtrig.used());
+}
+
+struct P3 { float x, y, z; };
+/* where the edge from a (behind z) to b (in front) meets z; always computed in this direction, so that neighbours share the point */
+static P3 cross(const P3& a, const P3& b, float z)
+{
+	const float t = (z - a.z) / (b.z - a.z);
+	P3 o = { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z };
+	return o;
+}
+static void put(std::vector<ModTriangle>& out, const P3& a, const P3& b, const P3& c)
+{
+	ModTriangle t = { a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z };
+	out.push_back(t);
+}
+/* Shadow volumes reach far in front of everything that is drawn (Jet Set Radio: corners at 1/w = 100000). Outside the depth range the GPU
+ * would cut them off and the count of faces in front of a pixel would be wrong, so what is nearer than the scene is laid flat just in
+ * front of it. 1/w is linear on the screen: this is plain 2D cutting. */
+static void cut_volumes(Frame& f, const rend_context& r)
+{
+	f.mod.clear(); f.vol.clear();
+	const ISP_Modvol* p = r.global_param_mvo.head();
+	const ModTriangle* m = r.modtrig.head();
+	const float z = f.z_scene * 1.0004f;                /* inside the 1.001 of set_uniforms() */
+	for (int i = 0; i + 1 < r.global_param_mvo.used(); i++)
+	{
+		const u32 mode = p[i].DepthMode, end = p[i + 1].id;
+		if (mode > 2) continue;
+		Volume o = { (u32)f.mod.size(), 0, (u8)mode, (u8)p[i].CullMode };
+		for (u32 at = p[i].id; at < end; at++)
+		{
+			P3 a[3];
+			memcpy(a, &m[at], sizeof(a));
+			int n = 0;
+			for (int k = 0; k < 3; k++) n += a[k].z > z;
+			if (n == 0) f.mod.push_back(m[at]);
+			else if (n == 3) { a[0].z = a[1].z = a[2].z = z; put(f.mod, a[0], a[1], a[2]); }
+			else
+			{
+				int k = 0;                              /* the corner that is alone on its side; the order of the corners stays */
+				while ((a[k].z > z) != (n == 1)) k++;
+				P3 b = a[(k + 1) % 3], c = a[(k + 2) % 3], s = a[k];
+				const P3 u = n == 1 ? cross(b, s, z) : cross(s, b, z), w = n == 1 ? cross(c, s, z) : cross(s, c, z);
+				if (n == 1) s.z = z; else b.z = c.z = z;
+				put(f.mod, s, u, w); put(f.mod, u, b, c); put(f.mod, u, c, w);
+			}
+			if (mode) { o.count = f.mod.size() - o.first; f.vol.push_back(o); o.first = f.mod.size(); }
+		}
+		if (!mode) { o.count = f.mod.size() - o.first; if (o.count) f.vol.push_back(o); }
+	}
+}
+
 bool mali_process(TA_context* ctx, Frame& f)
 {
 	f.ctx = ctx;
@@ -182,15 +285,15 @@ bool mali_process(TA_context* ctx, Frame& f)
 	/* the background plane: polygon 0, vertices 0 to 3 */
 	const Vertex* v = r.verts.head();
 	f.clear_bg = popt.merge && !textured && !memcmp(v[0].col, v[1].col, 4) && !memcmp(v[1].col, v[2].col, 4) && v[0].z > 0 && !r.global_param_op.head()->isp.ZWriteDis;
+	f.sorted = r.isAutoSort && popt.sort;
+	if (r.isAutoSort && !f.sorted) sort_strips(r);
+	split_depth(f, r);
+	if (popt.shadows) cut_volumes(f, r);
+	else { f.mod.clear(); f.vol.clear(); }
 	make_list(f.op, r.global_param_op, r.idx.head(), ListType_Opaque, false);
 	make_list(f.pt, r.global_param_pt, r.idx.head(), ListType_Punch_Through, false);
-	f.sorted = r.isAutoSort && popt.sort;
 	if (f.sorted) sort_triangles(f, r);
-	else
-	{
-		if (r.isAutoSort) sort_strips(r);
-		make_list(f.tr, r.global_param_tr, r.idx.head(), ListType_Translucent, r.isAutoSort);
-	}
+	else make_list(f.tr, r.global_param_tr, r.idx.head(), ListType_Translucent, r.isAutoSort);
 	return true;
 }
 
@@ -201,13 +304,14 @@ static const u32 kDepth[8] = { GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATE
 static const u32 kSrc[8] = { GL_ZERO, GL_ONE, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA };
 static const u32 kDst[8] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA };
 
-struct Uniforms { float scale[4], depth[2], alpha_ref, fog_density, fog_ram[3], fog_vert[3], fog_coef[2]; };
+struct Uniforms { float scale[4], depth[2], depth_near[2], alpha_ref, fog_density, fog_ram[3], fog_vert[3], fog_coef[2]; };
 struct Prog
 {
 	GLuint id;
 	GLint scale, depth, alpha_ref, clip, fog_density, fog_ram, fog_vert, fog_coef;
 	u32 seen;                       /* the uniforms' version it has */
 	u32 clip_seen;
+	int near_seen;                  /* which depth it has: 0 the scene's, 1 the near part's */
 };
 static Prog progs[P_N], mv_prog;
 static Uniforms uni;
@@ -245,13 +349,13 @@ static const char* const kVs =
 	"	v_fog=in_pos.z*fog_density;\n"
 	"#endif\n"
 	"	highp float w=1.0/in_pos.z;\n"
-	"#ifdef LINZ\n"
-	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,depth.x*2.0+depth.y*w,w);\n"
+	"#if MODVOL==1\n"
+	"	gl_Position=vec4(in_pos.xy*scale.xy-scale.zw,in_pos.z*depth.x+depth.y,1.0);\n"      /* only a place on the screen: no perspective needed */
 	"#else\n"
-	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,(2.0*sqrt(min(in_pos.z*depth.x,0.9998))-1.0)*w,w);\n"
+	"	gl_Position=vec4((in_pos.xy*scale.xy-scale.zw)*w,depth.x+depth.y*w,w);\n"
 	"#endif\n"
 	"#ifdef ZQ\n"
-	"	gl_Position.z=floor((gl_Position.z/w)*ZQ+0.5)/ZQ*w;\n"
+	"	gl_Position.z=floor((gl_Position.z/gl_Position.w)*ZQ+0.5)/ZQ*gl_Position.w;\n"
 	"#endif\n"
 	"}\n";
 static const char* const kFs =
@@ -322,7 +426,6 @@ static const char* const kFsMod = "void main(){gl_FragColor=vec4(0.0,0.0,0.0,0.5
 static GLuint compile(GLuint type, const char* defs, const char* src)
 {
 	std::string zq = defs;
-	if (type == GL_VERTEX_SHADER && getenv("PANDORY_LINZ")) zq += "#define LINZ\n";
 	if (type == GL_VERTEX_SHADER && getenv("PANDORY_ZQ")) zq += std::string("#define ZQ ") + getenv("PANDORY_ZQ") + ".0\n";
 	const char* s[2] = { zq.c_str(), src };
 	const GLuint o = glCreateShader(type);
@@ -378,6 +481,7 @@ static void use(Prog& p)
 	p.clip_seen = 0;
 	glUniform4fv(p.scale, 1, uni.scale);
 	glUniform2fv(p.depth, 1, uni.depth);
+	p.near_seen = 0;
 	if (p.alpha_ref >= 0) glUniform1f(p.alpha_ref, uni.alpha_ref);
 	if (p.fog_density >= 0) glUniform1f(p.fog_density, uni.fog_density);
 	if (p.fog_ram >= 0) glUniform3fv(p.fog_ram, 1, uni.fog_ram);
@@ -440,31 +544,11 @@ static struct { int x, y, w, h; } base_scissor;
 static float dc2s;
 static int offs_x;
 
-static void set_uniforms(const rend_context& r)
+static void set_uniforms(const rend_context& r, const Frame& f)
 {
 	const RegSnap& g = r.regs;
 	Uniforms u;
 	memset(&u, 0, sizeof(u));
-	float zmax = r.fZ_max;
-	if (!(zmax >= 0) || zmax > 1024 * 1024) zmax = 10 * 1024;
-	static const bool say = getenv("PANDORY_ZLOG") != NULL;
-	if (say && popt.shadows && r.modtrig.used())
-	{
-		/* the shadow volumes are not in fZ_max, and the game puts corners far nearer than any polygon (JSR: half of them, at 100000):
-		 * they lay outside the depth range, the volume was cut and shadows came out in the wrong places. The vertex shader clamps them (kVs) */
-		const float* m = (const float*)r.modtrig.head();
-		const u32 n = r.modtrig.used() * 3;
-		float top = zmax;
-		u32 over = 0, behind = 0;
-		for (u32 i = 0; i < n; i++)
-		{
-			const float z = m[i * 3 + 2];
-			if (z > zmax && z < 4194304.0f) { over++; if (z > top) top = z; }
-			if (!(z > 0)) behind++;
-		}
-		if ((over || behind)) printf("modvol: %u of %u corners beyond zmax %g (top %g), %u at or behind the eye\n", over, n, zmax, top, behind);
-	}
-	zmax *= 1.001f;
 	float sx = g.scale_x, sy = g.scale_y;
 	if (g.pixel_double) sx *= 0.5f;
 	if (g.hscale) sx *= 2;
@@ -472,8 +556,11 @@ static void set_uniforms(const rend_context& r)
 	u.scale[1] = -2 / (480 * sy);
 	u.scale[2] = 1 - 2 * ((screen_width - dc2s * 640) / 2) / screen_width;
 	u.scale[3] = -1;
-	u.depth[0] = 1 / zmax;       /* the vertex shader turns z / zmax into the depth with a square root: the scene lies in the first few percent of the range */
-	u.depth[1] = -1;
+	/* z / w = depth.x / w + depth.y, from -1 (far) to 1 */
+	const float top = f.z_max * 1.001f, scene = f.z_scene * 1.001f;
+	const bool two = f.z_scene < f.z_max;
+	u.depth[0] = (two ? 1.75f : 2.0f) / scene; u.depth[1] = -1;
+	u.depth_near[0] = two ? 0.24f / top : u.depth[0]; u.depth_near[1] = two ? 0.76f : -1;
 	rgba((const u8*)&g.fog_col_vert, u.fog_vert);
 	rgba((const u8*)&g.fog_col_ram, u.fog_ram);
 	u.fog_density = ((g.fog_density >> 8 & 255) / 128.0f) * powf(2.0f, (s8)(g.fog_density & 255));
@@ -564,6 +651,7 @@ static void draw_list(const std::vector<Draw>& l, u32 skip, u32 mode)
 			else { if (st.cull <= 0) glEnable(GL_CULL_FACE); glCullFace(kCull[d.cull]); }
 			st.cull = d.cull;
 		}
+		if (p.near_seen != d.near_part) { p.near_seen = d.near_part; glUniform2fv(p.depth, 1, d.near_part ? uni.depth_near : uni.depth); }
 		if (st.depth != d.depth) { st.depth = d.depth; glDepthFunc(kDepth[d.depth]); }
 		if (st.zwrite != d.zwrite) { st.zwrite = d.zwrite; glDepthMask(d.zwrite); }
 		if (stencil_marks && st.shadow != d.shadow)
@@ -605,7 +693,7 @@ static void mv_sum(u32 mode)
 	if (mode == 1) { glStencilFunc(GL_LEQUAL, 1, 3); glStencilOp(GL_ZERO, GL_ZERO, GL_REPLACE); }
 	else { glStencilFunc(GL_EQUAL, 1, 3); glStencilOp(GL_ZERO, GL_KEEP, GL_REPLACE); }
 }
-static void shadows(const rend_context& r)
+static void shadows(const Frame& f)
 {
 	glBindBuffer(GL_ARRAY_BUFFER, vbo_mod);
 	glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, 0);
@@ -616,23 +704,15 @@ static void shadows(const rend_context& r)
 	glDepthMask(GL_FALSE);
 	glDepthFunc(GL_GREATER);
 	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-	const ISP_Modvol* p = r.global_param_mvo.head();
 	u32 last = 0;
-	for (int i = 0; i + 1 < r.global_param_mvo.used(); i++)
+	for (u32 i = 0; i < f.vol.size(); i++)
 	{
-		const u32 mode = p[i].DepthMode, end = p[i + 1].id;
-		u32 at = p[i].id;
-		if (mode == 0)
-		{
-			if (end > at) { mv_count(p[i].CullMode); glDrawArrays(GL_TRIANGLES, at * 3, (end - at) * 3); }
-		}
-		else if (mode < 3)
-			for (; at < end; at++)
-			{
-				mv_count(p[i].CullMode); glDrawArrays(GL_TRIANGLES, at * 3, 3);
-				mv_sum(mode); glDrawArrays(GL_TRIANGLES, last * 3, (at - last + 1) * 3);
-				last = at + 1;
-			}
+		const Volume& o = f.vol[i];
+		mv_count(o.cull); glDrawArrays(GL_TRIANGLES, o.first * 3, o.count * 3);
+		if (!o.mode) continue;
+		const u32 end = o.first + o.count;
+		mv_sum(o.mode); glDrawArrays(GL_TRIANGLES, last * 3, (end - last) * 3);
+		last = end;
 	}
 	glDisable(GL_CULL_FACE);
 	glDisable(GL_DEPTH_TEST);
@@ -670,15 +750,15 @@ void mali_draw(Frame& f)
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, f.tris.size() * 2, &f.tris[0], GL_STREAM_DRAW);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo_idx);
 	}
-	const bool mod = popt.shadows && r.modtrig.used() && r.global_param_mvo.used() > 1;
+	const bool mod = !f.vol.empty();
 	if (mod)
 	{
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_mod);
-		glBufferData(GL_ARRAY_BUFFER, r.modtrig.bytes(), r.modtrig.head(), GL_STREAM_DRAW);
+		glBufferData(GL_ARRAY_BUFFER, f.mod.size() * sizeof(ModTriangle), &f.mod[0], GL_STREAM_DRAW);
 	}
 	const u64 t1 = t0 ? pandory_ns() : 0;
 
-	set_uniforms(r);
+	set_uniforms(r, f);
 	glViewport(0, 0, screen_width, screen_height);
 	const bool full = base_scissor.x <= 0 && base_scissor.y <= 0 && base_scissor.x + base_scissor.w >= screen_width && base_scissor.y + base_scissor.h >= screen_height;
 	const bool bg = f.clear_bg && full;
@@ -689,8 +769,9 @@ void mali_draw(Frame& f)
 		for (int i = 0; i < 3; i++) c[i] = v.col[i] / 255.0f;
 		if (r.global_param_op.head()->tsp.UseAlpha) c[3] = v.col[3] / 255.0f;
 		/* two steps of the depth buffer behind the plane, so that what lies in it is in front whatever the rounding */
-		const float zz = v.z * uni.depth[0];
-		z = std::max(0.f, std::min(1.f, (getenv("PANDORY_LINZ") ? zz : sqrtf(zz)) - 1.2e-7f));
+		const float* const k = r.global_param_op.head()->tileclip >> 27 & 1 ? uni.depth_near : uni.depth;
+		const float zz = (v.z * k[0] + k[1] + 1) / 2;
+		z = std::max(0.f, std::min(1.f, zz - 1.2e-7f));
 	}
 	glDisable(GL_SCISSOR_TEST);
 	glDepthMask(GL_TRUE);
@@ -719,7 +800,7 @@ void mali_draw(Frame& f)
 	shadow_all = getenv("PANDORY_SHADOW_ALL") != NULL;
 	draw_list(f.op, bg ? 1 : 0, GL_TRIANGLE_STRIP);
 	stencil_marks = false;
-	if (mod) shadows(r);
+	if (mod) shadows(f);
 	draw_list(f.pt, 0, GL_TRIANGLE_STRIP);
 	if (f.sorted) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo_tris);
 	draw_list(f.tr, 0, f.sorted ? GL_TRIANGLES : GL_TRIANGLE_STRIP);

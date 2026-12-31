@@ -37,12 +37,15 @@ struct Draw
 	u8 sampler;                         /* bits: 0 clamp u, 1 flip u, 2 clamp v, 3 flip v, 4 filter, 5 mipmaps */
 	u8 blend;                           /* src | dst << 3 */
 	u8 cull, depth, zwrite, clip_out, shadow;   /* shadow: the polygon takes the modifier volumes' shadow */
+	u8 near_part;                       /* drawn in the near part of the depth range, see split_depth() */
 	bool same(const Draw& o) const
 	{
 		return tex == o.tex && clip == o.clip && prog == o.prog && sampler == o.sampler && blend == o.blend && cull == o.cull
-			&& depth == o.depth && zwrite == o.zwrite && clip_out == o.clip_out && shadow == o.shadow;
+			&& depth == o.depth && zwrite == o.zwrite && clip_out == o.clip_out && shadow == o.shadow && near_part == o.near_part;
 	}
 };
+
+struct Volume { u32 first, count; u8 mode, cull; };     /* triangles of Frame::mod; mode 1, 2: the last ones of a volume */
 
 struct Frame
 {
@@ -52,8 +55,11 @@ struct Frame
 	std::vector<u16> tris;              /* translucent triangles, sorted */
 	bool sorted;                        /* tr indexes tris (triangles) instead of the strips */
 	bool clear_bg;                      /* the background plane is one colour: cleared, not drawn */
+	float z_scene, z_max;               /* the nearest depth (1/w) of the scene, and of all: equal when there is no near part */
+	std::vector<ModTriangle> mod;       /* shadow volumes, cut at z_scene */
+	std::vector<Volume> vol;
 	Arena mem;
-	Frame() : ctx(0), sorted(false), clear_bg(false) {}
+	Frame() : ctx(0), sorted(false), clear_bg(false), z_scene(1), z_max(1) {}
 };
 
 bool mali_init();
